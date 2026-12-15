@@ -12,6 +12,8 @@ const landed = new Map<string, number>(), wires = new Map<string, string>(), sen
 let groups = 0, prepareFails = false;
 const confirmedOnly = new Set<string>();
 let ledgerFrom = 0n, readFails = false, created = false, unpriced = false, nonFused = false, pendingOnce: boolean | 'throw' | 'expired' = false;
+let simulated: unknown = { err: null };
+const sims: boolean[] = [];
 mock.module(new URL('../../src/create/token.ts', import.meta.url).href, { namedExports: {
   resolveToken: async (mint: string) => ({ mint, symbol: 'WIF', verified: true, warnings: [] }), existingFeeds: async (mint: string) => (created || unpriced) && mint === WIF_MINT ? [{ feed: FEED, ticker: 'WIF', quote: 'USDC', creator: PAYER, priced: created }] : [], autoTicker: async () => 'WIF' } });
 mock.module(new URL('../../src/create/candidates.ts', import.meta.url).href, { namedExports: { poolCandidates: async (_m: string, q: string) => q === 'USDC' ? [{ pool: 'P1' }] : [] } });
@@ -23,6 +25,7 @@ const tx = (memo: number) => compileMimirBetaTransactionV1({ feePayer: PAYER as 
 mock.module(new URL('../../src/create/facade.ts', import.meta.url).href, { namedExports: { ...Facade,
   createdAndPriced: async (_r: unknown, feed: string, payer: string) => created && feed === FEED && payer === PAYER,
   facadeRpc: () => ({ getSlot: () => ({ send: async () => 10 }), getBlockHeight: () => ({ send: async () => 200n }), getFirstAvailableBlock: () => ({ send: async () => ledgerFrom }), minimumLedgerSlot: () => ({ send: async () => 0n }), getSignatureStatuses: ([s]: string[]) => ({ send: async () => readFails ? Promise.reject(new Error('Node is behind')) : ({ context: { slot: 10 }, value: [landed.has(s) ? { slot: landed.get(s), err: null, confirmationStatus: confirmedOnly.has(s) ? 'confirmed' : 'finalized' } : null] }) }),
+    simulateTransaction: (_wire: string, config: { sigVerify?: boolean }) => ({ send: async () => { sims.push(!!config.sigVerify); if (simulated instanceof Error) throw simulated; return { value: simulated }; } }),
     getTransaction: (s: string) => ({ send: async () => { if (!wires.has(s)) return null; const f = await Facade.wireFacts(Buffer.from(wires.get(s)!, 'base64')); return { version: 'legacy', transaction: { message: { accountKeys: [f.signers[0], ...f.programs], instructions: f.programs.map((_, i) => ({ programIdIndex: i + 1 })) } } }; } }) }),
   submit: async (_r: unknown, _w: string, signed: Uint8Array, signature: string) => { sends.push(signature); landed.set(signature, 5); wires.set(signature, Buffer.from(signed).toString('base64'));
     if (sends.length > 1) { if (nonFused && sends.length === 2) unpriced = true; else created = true; }
@@ -44,10 +47,17 @@ const first = r, signed1 = await browser.sign(r.step);
 const tampered = Buffer.from(signed1, 'base64'); tampered[tampered.length - 70] ^= 1;
 await assert.rejects(post({ mint: WIF_MINT, skipSend: true, payer: browser.address, resume: first, signed: tampered.toString('base64') }), (e: MimirError) => e.code === 'REVIEW_CHANGED');
 assert.equal(sends.length, 0, 'a tampered wire is never sent');
+// The signed step is simulated (sigVerify) before it is sent: a failing simulation is PLAN_STALE (call again now), an unreachable one RPC later; nothing is sent.
+for (const [value, code, retry] of [[{ err: { InstructionError: [0, { Custom: 1 }] } }, 'PLAN_STALE', 'now'], [new Error('down'), 'RPC', 'later'], [{}, 'RPC', 'later']] as const) {
+  simulated = value; sims.length = 0;
+  const e = await post({ mint: WIF_MINT, skipSend: true, payer: browser.address, resume: first, signed: signed1 }).catch((x: MimirError) => x) as never as MimirError;
+  assert.deepEqual([e.code, e.retry, sims, sends.length], [code, retry, [true], 0]);
+}
+simulated = { err: null }; sims.length = 0;
 r = await post({ mint: WIF_MINT, skipSend: true, payer: browser.address, resume: first, signed: signed1 });
 assert.deepEqual([r.state, r.step.kind, r.step.index, r.step.of, r.after.map((a: { kind: string }) => a.kind)], ['sign', 'create+price', 2, 2, ['buy-cola']]);
 const again = await post({ mint: WIF_MINT, skipSend: true, payer: browser.address, resume: first, signed: signed1 });
-assert.deepEqual([sends.length, again.step.kind], [1, 'create+price'], 'a re-POST of a landed buy-cola re-plans and is not sent again');
+assert.deepEqual([sends.length, again.step.kind, sims], [1, 'create+price', [true]], 'a re-POST of a landed buy-cola re-plans and is not sent or simulated again');
 const lie = await post({ mint: WIF_MINT, skipSend: true, payer: browser.address, resume: { ...r, after: [{ kind: 'buy-cola', signature: 'lie', slot: '1' }] } }).catch((e: MimirError) => e) as never as MimirError;
 assert.deepEqual([lie.code, lie.retry, sends.length], ['PENDING', 'later', 1], 'B9 a verified buy-cola receipt absent from the node: PENDING, no new buy');
 const gone = { kind: 'buy-cola', signature: 'gone', slot: '0', lastValidBlockHeight: '160' };

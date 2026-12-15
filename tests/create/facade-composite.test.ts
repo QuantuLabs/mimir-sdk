@@ -168,7 +168,7 @@ for (const [value, code] of [[new TypeError('offline'), 'RPC'], [{}, 'RPC'], [{ 
   const run = await createComposite({ ...createOnly, args: { ...createOnly.args, payer: signer } }, { sign: await keyPairSigner(pair), rpc: args.rpc,
     onStep: (e) => { if (e.kind === 'first-price') states.push(e.state); } });
   assert.deepEqual([run.state, run.error?.code, run.error?.retry, run.signatures, states, checks, sends],
-    ['failed', code, code === 'RPC' ? 'later' : 'never', split.signatures.slice(0, 1), ['prepared'], 2, 1]);
+    ['failed', code, code === 'RPC' ? 'later' : 'now', split.signatures.slice(0, 1), ['prepared'], 2, 1]);
 }
 globalThis.fetch = fetched;
 console.log('composite create then first-price: ok');
@@ -206,17 +206,24 @@ console.log('composite create then first-price: ok');
   outcome = () => ({ root: { feed: composite, feedId: payer }, next: { operationId: 'root', preparedStep: { ...step, review: { ...step.review, firstPrice: null } } } });
   const own = await planComposite({ ...args, payer: signer });
   assert.deepEqual(own.steps.map((x) => x.kind), ['create', 'first-price']);
+  let sent = 0;
   globalThis.fetch = (async (u: unknown, init: { body: string }) => {
-    const { id, method } = JSON.parse(init.body), ok = (result: unknown) => Response.json({ jsonrpc: '2.0', id, result });
+    const { id, method, params } = JSON.parse(init.body), ok = (result: unknown) => Response.json({ jsonrpc: '2.0', id, result });
     if (method === 'getLatestBlockhash') return ok({ context: { slot: 9 }, value: { blockhash: '11111111111111111111111111111111', lastValidBlockHeight: 99 } });
-    if (method === 'simulateTransaction') return ok({ context: { slot: 9 }, value: { err: null, unitsConsumed: 1000, logs: [] } });
-    if (method === 'sendTransaction') return ok('1'.repeat(64));
+    if (method === 'simulateTransaction') return ok({ context: { slot: 9 }, value: { err: fresh === 'fails' && params[1].accounts ? { InstructionError: [0, { Custom: 46 }] } : null,
+      unitsConsumed: 1000, logs: [], ...(params[1].accounts ? { accounts: [{ owner: program, data: [Buffer.from(classic(feeds.AAA!, 1)).toString('base64'), 'base64'] }] } : {}) } });
+    if (method === 'sendTransaction') { sent++; return ok('1'.repeat(64)); }
     if (method === 'getSignatureStatuses') return ok({ context: { slot: 9 }, value: [{ slot: 9, err: null, confirmationStatus: 'finalized', confirmations: null }] });
     if (method === 'getBlockHeight') return ok(1);
     if (method === 'getFeeForMessage') return ok({ context: { slot: 9 }, value: 5000 });
     if (method === 'getAccountInfo' && JSON.parse(init.body).params[0] === composite) return ok({ context: { slot: 9 }, value: wire(new Uint8Array(8)) });
     return (reads as typeof fetch)(u as never, init as never);
   }) as never;
+  // A component no longer fresh at CREATE (after the plan): refused before that paid step, nothing sent.
+  fresh = 'fails';
+  const stale = await createComposite(own, { sign: await keyPairSigner(pair), rpc: 'http://127.0.0.1:1' });
+  assert.deepEqual([stale.state, stale.error?.code, stale.signatures.length, sent], ['failed', 'UNPRICEABLE', 0, 0], String(stale.error?.message));
+  fresh = 'fresh';
   const seen: string[] = [];
   const run = await createComposite(own, { sign: await keyPairSigner(pair), rpc: 'http://127.0.0.1:1', onStep: (e) => { if (e.state === 'prepared') seen.push(`${e.kind} ${e.index}/${e.of}`); } });
   assert.deepEqual([run.state, run.signatures.map((x) => x.kind), seen], ['ready', ['create', 'first-price'], ['create 1/2', 'first-price 2/2']], String(run.error?.message));

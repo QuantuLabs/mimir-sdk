@@ -10,7 +10,7 @@ export async function serverStep({ args, payer, rpcUrl, wsUrl, rebroadcastMs, pl
   rebroadcastMs: number; plan: (payer: string) => Promise<FeedPlan | CompositePlan>; prepare: (plan: FeedPlan | CompositePlan, index: number) => Promise<StepToSign>;
   bound: (feed: string, payer: string) => Promise<boolean>; toUsdc: (prices: ChainPrice[]) => Promise<Price[]> }): Promise<ServerStep> {
   const { submit, facadeRpc, admitSigned, createdAndPriced, stepJson, unsignedFromWire, wireFacts, landedBuy } = await import("./create/facade.js");
-  const { fromBase64 } = await import("./beta/bytes.js");
+  const { base64, fromBase64 } = await import("./beta/bytes.js");
   const rpc = facadeRpc(rpcUrl), after: StepReceiptJson[] = [];
   const finalized = async (signature: string) => (await rpc.getSignatureStatuses([signature as never], { searchTransactionHistory: true }).send()).value[0];
   const landedOk = (kind: string, s: Awaited<ReturnType<typeof finalized>>) => !!s && !s.err && (s.confirmationStatus === "finalized" || kind === "child-price" && s.confirmationStatus === "confirmed");
@@ -48,6 +48,13 @@ export async function serverStep({ args, payer, rpcUrl, wsUrl, rebroadcastMs, pl
     let slot: bigint | number;
     if (landedOk(kind, landed)) slot = landed!.slot;
     else {
+      if (!landed) {
+        const simulated = await rpc.simulateTransaction(base64(signed) as never, { encoding: "base64", sigVerify: true, commitment: "confirmed" } as never).send()
+          .catch((cause: unknown) => { throw new MimirError("RPC", `${kind}: signed simulation unavailable. This step was not sent.`, "later", { cause, signatures: kept(after) }); });
+        const err = (simulated as { value?: { err?: unknown } } | undefined)?.value?.err;
+        if (err) throw new MimirError("PLAN_STALE", `${kind}: the signed transaction no longer simulates (${JSON.stringify(err, (_k, v) => typeof v === "bigint" ? Number(v) : v)}); nothing was sent, call again`, "now", { signatures: kept(after) });
+        if (err !== null) throw new MimirError("RPC", `${kind}: invalid signed simulation response. This step was not sent.`, "later", { signatures: kept(after) });
+      }
       // A sent purchase comes back unverified (slot 0) in `signatures`: pass them as `after` and the next call checks it on chain before any new buy. Other steps carry only the verified receipts.
       const signatures = kept(buy ? [...after, { kind, signature, slot: "0", lastValidBlockHeight: String(tx.lastValidBlockHeight) }] : after);
       const sent = await submit(rpc, wsUrl ?? rpcUrl.replace(/^http/, "ws"), signed, signature, tx.lastValidBlockHeight, undefined, rebroadcastMs, undefined, kind === "child-price" ? "confirmed" : "finalized")

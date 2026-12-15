@@ -1,5 +1,5 @@
 // Index components: a ticker or a feed designates its feed as is (several rows: a snapshot child); a mint resolves to its one-row classic
-// (composite quote, then SOL), else its first multi-row classic. A multi-row feed that cannot be a snapshot child is COMPOSITE_CHILD_MULTI_ROW before any write.
+// (composite quote, then SOL), else its first multi-row classic. A multi-row feed with a sampled row is COMPOSITE_CHILD_MULTI_ROW before any write.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { mock } from 'node:test';
@@ -13,13 +13,14 @@ import { MimirBetaCollateralRequiredError } from '../../src/beta/errors.js';
 const payer = '6Ba7yenKXHuauCn451XN8UotWgKtZyvxPMFwcPZza2Kz', composite = 'Bb4vQ7vh6ftkZqHpZ7zFNu3eDeGHQzVdcBbSxLfzNJ2E';
 const SOL = 'So11111111111111111111111111111111111111112', CBBTC = 'cbbtcf3aa214zXHbiAZQwf4122FBYbraNdFqgw4iMij', USDC = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
 const LONE = 'DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263';
-const shape = new Map<string, { n: number; base: string; asset?: string; point?: boolean; native?: boolean }>();
+const shape = new Map<string, { n: number; base: string; asset?: string; point?: boolean; native?: boolean; dual?: boolean; sampled?: boolean }>();
 let journeys = 0;
 mock.module(new URL('../../src/v1/decoders.ts', import.meta.url).href, { namedExports: { ...Decoders, decodeV1ClassicFeed: (data: Uint8Array, address: Address) => {
   const v1 = Decoders.decodeV1ClassicFeed(data, address), s = shape.get(address);
   if (!s) return v1;
   const image = new Uint8Array(v1.definition.feedImage); image.set(getAddressEncoder().encode(s.base as Address), K.CFG_OFFSET_BASE_MINT);
-  const rows = s.point || s.native ? [{ ...v1.rows[0]!, descriptor: { ...v1.rows[0]!.descriptor, mode: s.point ? C.MODE_CURRENT_POINT : C.MODE_NATIVE_BOUNDED } }] : v1.rows;
+  const rows = s.point || s.native || s.dual || s.sampled ? [{ ...v1.rows[0]!, descriptor: { ...v1.rows[0]!.descriptor,
+    mode: s.point ? C.MODE_CURRENT_POINT : s.sampled ? C.MODE_SAMPLED_INTERVAL : C.MODE_NATIVE_BOUNDED, ...(s.dual ? { temporalKind: C.TEMPORAL_DUAL_NATIVE_POINT_V1 } : {}) } }] : v1.rows;
   return { ...v1, rows, header: { ...v1.header, n: s.n }, owner: { ...v1.owner, identityAsset: (s.asset ?? null) as never }, definition: { ...v1.definition, feedImage: image } };
 } } });
 mock.module(new URL('../../src/create/v1-create.ts', import.meta.url).href, { namedExports: { ...V1Create,
@@ -78,14 +79,22 @@ assert.deepEqual((await planComposite({ ...args, components: [{ feed: solOne, qu
 shape.set(solOne, { n: 1, base: SOL });
 console.log('component resolution: ok');
 
-// A multi-row feed that cannot be a snapshot child (owner-transferred, current-point row): COMPOSITE_CHILD_MULTI_ROW naming the feed and the reason,
-// before the journey and any write.
-for (const [extra, reason] of [[{ asset: CBBTC }, /ownership was transferred/], [{ point: true }, /current-point/]] as const) {
+// A multi-row feed transferred to another owner, or with a current-point or DUAL row, is a snapshot child in either component order;
+// current-point and DUAL ones are point children.
+for (const [extra, point] of [[{ asset: CBBTC }, false], [{ point: true }, true], [{ dual: true }, true]] as const) {
   shape.set(explicitFeed, { n: 3, base: SOL, ...extra });
-  const before = journeys; methods.length = 0;
-  await assert.rejects(planComposite({ ...args, components: [{ feed: explicitId, quantity: '1' }, { feed: 'BTC', quantity: '1' }] }),
-    (e: { code?: string; message: string; hint: string }) => e.code === 'COMPOSITE_CHILD_MULTI_ROW' && e.message.includes(explicitFeed) && reason.test(e.message) && /createFeed/.test(e.hint));
-  assert.equal(journeys, before);
-  assert.ok(methods.every((m) => m === 'getMultipleAccounts' || m === 'getAccountInfo'), methods.join());
+  for (const order of [[explicitId, 'BTC'], ['BTC', explicitId]]) {
+    const plan = await planComposite({ ...args, components: order.map((feed) => ({ feed, quantity: '1' })) });
+    assert.deepEqual(plan.components.map((c) => [c.feed, c.snapshot ?? false, c.point ?? false]),
+      order.map((feed) => feed === explicitId ? [explicitFeed, true, point] : [btcMulti, true, false]));
+  }
 }
-console.log('refused multi-row components: ok');
+// A sampled row: COMPOSITE_CHILD_MULTI_ROW naming the feed and the reason, before the journey and any write.
+shape.set(explicitFeed, { n: 3, base: SOL, sampled: true });
+const before = journeys; methods.length = 0;
+await assert.rejects(planComposite({ ...args, components: [{ feed: explicitId, quantity: '1' }, { feed: 'BTC', quantity: '1' }] }),
+  (e: { code?: string; message: string; hint: string }) => e.code === 'COMPOSITE_CHILD_MULTI_ROW' && e.message.includes(explicitFeed) && /sampled/.test(e.message) && /createFeed/.test(e.hint));
+assert.equal(journeys, before);
+assert.ok(methods.every((m) => m === 'getMultipleAccounts' || m === 'getAccountInfo'), methods.join());
+shape.set(explicitFeed, { n: 3, base: SOL });
+console.log('multi-row components: point, DUAL and transferred accepted, sampled refused: ok');

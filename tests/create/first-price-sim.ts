@@ -7,11 +7,14 @@ const COMPOSITE = readFileSync('tests/fixtures/layout_v1/composite/two_comp_reus
 /** 500 ms slots: the auto ages stay at the 150 slots the fixtures expect. */
 export const slotSamples = () => ({ send: async () => [{ numSlots: 120, samplePeriodSecs: 60 }] });
 
-/** A Classic feed account at `feed` whose snapshot is a Fresh price (status 0, slot 9, mantissa `mantissa`). */
+/** A Classic feed account at `feed` whose snapshot is a Fresh price (status 0, slot 9, mantissa `mantissa`, quote OK, price 1 ± 1%, confidence 100 bps). */
 export function firstPriceFeed(feed: Address, mantissa = 1n, status = 0) {
   const bytes = new Uint8Array(FEED), view = new DataView(bytes.buffer);
   bytes.set(getAddressEncoder().encode(feed), 48);
   bytes[104] = status; view.setBigUint64(116, 9n, true); view.setBigUint64(188, mantissa, true);
+  const u128 = (at: number, x: bigint) => { view.setBigUint64(at, x & ((1n << 64n) - 1n), true); view.setBigUint64(at + 8, x >> 64n, true); };
+  u128(200, 1n << 64n); u128(216, (1n << 64n) * 99n / 100n); u128(232, (1n << 64n) * 101n / 100n);
+  view.setUint16(248, 100, true); view.setUint16(250, 0, true); bytes[257] = 0;
   return bytes;
 }
 

@@ -144,26 +144,40 @@ it('V1 composite draft is one CREATE_COMPOSITE over existing V1 Classics', async
   await expect(simulate()).rejects.toThrow('PAIR: its first price would not be fresh (conditions 4, rows 0). Choose other components. Nothing was sent.');
 });
 
-it('a multi-row child that cannot be a snapshot child is refused by name before any pool is read', async () => {
+it('a transferred child beside a mode-7 child is accepted: its Core asset owner is the fee destination, also when it aliases another account', async () => {
   const data = new Uint8Array(readFileSync('tests/fixtures/layout_v1/classic/reference_usdc_cpmm_m0.bin'));
   const store = new Map<Address, Acc>();
-  const ids = [addr(62), addr(63)];
+  const ids = [addr(62), addr(63)], feeds: Address[] = [];
   for (const id of ids) {
     const [feed] = await V1.findMimirV1ClassicFeedPda(programId, id), bytes = data.slice();
     bytes.set(getAddressEncoder().encode(feed), 48);
     bytes.set(getAddressEncoder().encode(id), 16);
-    store.set(feed, { owner: programId, executable: false, data: bytes });
+    store.set(feed, { owner: programId, executable: false, data: bytes }); feeds.push(feed);
   }
-  const rpc = await chain(store), gma = rpc.getMultipleAccounts;
-  const asked: Address[] = [];
-  rpc.getMultipleAccounts = (xs: readonly Address[]) => { asked.push(...xs); return gma(xs); };
+  const rpc = await chain(store);
+  await asTreasury(store);
+  const [treasury] = await V1.findMimirV1TreasuryPda(programId), asset = V1.decodeV1ClassicFeed(data).owner.identityAsset!;
+  const core = (owner: Address) => { const d = new Uint8Array(33); d[0] = 1; d.set(getAddressEncoder().encode(owner), 1);
+    return { owner: V1.MIMIR_V1_MPL_CORE_PROGRAM_ID as Address, executable: false, data: d }; };
+  const args = { authority: payer, ticker: 'PAIR', quoteMint: USDC_QUOTE_MINT, displayName: '', policy: compositePolicy,
+    components: ids.map((feedId) => ({ feedId, quantityX64: 1n << 64n })) };
   seen.rows = 2;
   try {
-    await expect(draftV1Composite(deps(rpc), { authority: payer, ticker: 'PAIR', quoteMint: USDC_QUOTE_MINT, displayName: '',
-      policy: { priceExponent: -8, maxSnapshotAgeSlots: 150, maxComponentSnapshotAgeSlots: 150, maxComponentConfidenceBps: 500, maxComponentDispersionBps: 100 },
-      components: ids.map((feedId) => ({ feedId, quantityX64: 1n << 64n })) } as never)).rejects.toThrow('owner-transferred components are not supported in an index with a multi-row component');
+    // Both children share one Core asset: one destination for two components, then the protocol treasury as that destination.
+    for (const destination of [addr(64), treasury]) {
+      store.set(asset, core(destination));
+      const d = await draftV1Composite(deps(rpc), args as never);
+      expect(d.mode7).toBe(true);
+      expect(d.metas.map((m) => [m.ownerDestination, m.coreAsset])).toEqual([[destination, asset], [destination, asset]]);
+      const accounts = d.core.at(-1)!.accounts;
+      expect(accounts.filter((m) => m.address === destination).every((m) => m.isWritable)).toBe(true);
+      expect(accounts.filter((m) => m.address === asset)).toHaveLength(2);
+    }
+    // The low-level planner keeps its refusal of transferred children.
+    await expect(V1.planMimirV1Mode7CompositeCreation({ programId, payer, ticker: 'PAIR', quoteMint: USDC_QUOTE_MINT, priceExponent: -8,
+      read: async (a) => store.get(a)?.data ?? null, children: feeds.map((feed) => ({ feed, quantityX64: 1n << 64n })) }))
+      .rejects.toThrow('owner-transferred children are not supported in a mode-7 index');
   } finally { seen.rows = undefined; }
-  expect(asked).not.toContain(cola);
 });
 
 const SOL = 'So11111111111111111111111111111111111111112' as Address;
@@ -246,7 +260,7 @@ it('V1 composite with a SOL-quoted child carries s >= 1, the SOL feed meta and t
 });
 
 it('V1 all-new composite journey reviews the first child CREATE_CLASSIC and projects the root', async () => {
-  const fixture = await makeBetaCaptureFixture('raydium-clmm', { seed: 12 });
+  const fixture = await makeBetaCaptureFixture('raydium-clmm', { seed: 12, quoteMint: USDC_QUOTE_MINT });
   const c = await decodeMimirBetaCaptureCandidate(fixture.input);
   const pool = { eligibility: 'eligible', family: 'raydium-clmm', programId: c.programId, pool: c.pool, descriptorId: c.descriptorId,
     descriptorHash: c.descriptorHash, readPlan: fixture.input.expectedPlan, canonicalMint0: c.canonicalMint0, canonicalMint1: c.canonicalMint1,
@@ -320,7 +334,7 @@ it('V1 all-new composite journey reviews the first child CREATE_CLASSIC and proj
 });
 
 it('V1 composite journey: a finalized child receipt pins its variant and the root is the next CREATE_COMPOSITE', async () => {
-  const fixture = await makeBetaCaptureFixture('raydium-clmm', { seed: 13 });
+  const fixture = await makeBetaCaptureFixture('raydium-clmm', { seed: 13, quoteMint: USDC_QUOTE_MINT });
   const c = await decodeMimirBetaCaptureCandidate(fixture.input);
   const pool = { eligibility: 'eligible', family: 'raydium-clmm', programId: c.programId, pool: c.pool, descriptorId: c.descriptorId,
     descriptorHash: c.descriptorHash, readPlan: fixture.input.expectedPlan, canonicalMint0: c.canonicalMint0, canonicalMint1: c.canonicalMint1,
@@ -403,7 +417,7 @@ it('APP15-01 CREATE_COMPOSITE signs the priced revision and tariff, never the ne
 async function fiveChildJourney(opts: { drop?: number; replacementReview?: (r: object) => object; landedDefinition?: (c: object) => object; terminalContext?: boolean; rootConfirmed?: boolean } = {}) {
   const store = new Map<Address, Acc>();
   const pools = await Promise.all([31, 32, 33, 34, 35].map(async (seed) => {
-    const fixture = await makeBetaCaptureFixture('raydium-clmm', { seed, baseMint: fixtureAddress(seed + 150) });
+    const fixture = await makeBetaCaptureFixture('raydium-clmm', { seed, baseMint: fixtureAddress(seed + 150), quoteMint: USDC_QUOTE_MINT });
     const c = await decodeMimirBetaCaptureCandidate(fixture.input);
     for (const x of fixture.fixtureAccounts) store.set(x.address, x);
     if (!store.has(c.baseMint)) store.set(c.baseMint, mint(9));
@@ -671,7 +685,7 @@ it('an index over multi-row classics: draft and journey CREATE equal planMimirV1
 });
 
 it('a multi-row index: compositeFit counts the refresh keys with each snapshot child, always split', async () => {
-  const { feeds, rpc, input } = await multiRow();
+  const { feeds, rpc, input, store } = await multiRow();
   const d = await draftV1Composite(deps(rpc), input as never);
   const refresh = (await d.gate()).refresh;
   expect(vectorOpts.at(-1)?.dlmmOptionalNeighbours).toBe(undefined);
@@ -680,8 +694,9 @@ it('a multi-row index: compositeFit counts the refresh keys with each snapshot c
   expect(fit.mode).toBe('split');
   const [admin] = await V1.findMimirV1AdminConfigPda(programId), [registry] = await V1.findMimirV1RegistryPda(programId), [treasury] = await V1.findMimirV1TreasuryPda(programId);
   expect(fit.refresh).toBe(new Set([payer, programId, d.composite, registry, admin, treasury, MIMIR_BETA_SYSTEM_PROGRAM_ID, ...feeds]).size);
-  expect(fit.maxComponentConfidenceBps).toBe(1_000);
-  expect([fit.refreshInstruction.accounts, fit.refreshInstruction.data.length]).toEqual([refresh.accounts, 0]);
+  expect(fit.limits.maxComponentConfidenceBps).toBe(Math.max(1_000, ...feeds.map((f) => V1.decodeV1ClassicFeed(store.get(f)!.data, f).definition.feedImage).map((image) => new DataView(image.buffer, image.byteOffset).getUint16(V1.V1Layout.CFG_OFFSET_MAX_CONFIDENCE_BPS, true))));
+  expect([fit.refreshInstruction.accounts, fit.refreshInstruction.data]).toEqual([refresh.accounts, refresh.data]);
+  expect(fit.refreshInstruction.data.length).toBeGreaterThan(0);
 });
 
 async function orcaPair(colaAt?: 'base' | 'quote') {
@@ -821,6 +836,49 @@ it('a journey names the root CREATE_COMPOSITE creates when its new Raydium CPMM 
   const j = await prepareV1CompositeFeedJourney(deps(rpc), { input, state } as never, rpc as never).finally(() => { spy.mockRestore(); observe.mockRestore(); });
   const plan = await V1.planMimirV1Mode7CompositeCreation({ programId, payer, ticker: 'CPMMJ', quoteMint, read: async (a) => store.get(a)?.data ?? null,
     children: feeds.map((feed) => ({ feed, quantityX64: 1n << 64n })), priceExponent: compositePolicy.priceExponent });
+  expect([first.next?.operationId, j.next?.operationId, j.next?.plan.feed]).toEqual(['child:1', 'root', plan.composite]);
+  expect([first.root?.feedId, first.root?.feed, j.root?.feedId, j.root?.feed]).toEqual([plan.feedId, plan.composite, plan.feedId, plan.composite]);
+});
+
+it('a new one-pool child beside an existing multi-pool feed: the journey names the index CREATE_COMPOSITE creates once the child exists', async () => {
+  const load = (name: string) => JSON.parse(readFileSync(`tests/fixtures/v1Refresh/${name}.json`, 'utf8'));
+  const bytesOf = (f: { accounts: Record<string, { data: string }>; request: { feed: string } }) => Uint8Array.from(Buffer.from(f.accounts[f.request.feed]!.data, 'base64'));
+  const sources = load('usdc_2src_clmm_orca'), two = bytesOf(sources), one = bytesOf(load('sol_usdc_clmm'));
+  const quoteMint = V1.mimirV1ClassicPublishedQuote(two);
+  const fixture = await makeBetaCaptureFixture('raydium-clmm', { seed: 17, baseMint: fixtureAddress(191), quoteMint });
+  const c = await decodeMimirBetaCaptureCandidate(fixture.input);
+  const pool = { eligibility: 'eligible', family: 'raydium-clmm', programId: c.programId, pool: c.pool, descriptorId: c.descriptorId,
+    descriptorHash: c.descriptorHash, readPlan: fixture.input.expectedPlan, canonicalMint0: c.canonicalMint0, canonicalMint1: c.canonicalMint1,
+    canonicalPairKey: c.canonicalPairKey, direction: 'quote-per-base', baseMint: c.baseMint, quoteMint: c.quoteMint, baseVault: c.baseVault,
+    quoteVault: c.quoteVault, adapterVersion: c.adapterVersion, token2022Mint: c.token2022Mint, token2022PolicyHash: c.token2022PolicyHash,
+    minLiquidityNative: 1n, minDepthTo50BpsNative: 1_000n, observedSlot: 1n, validThroughSlot: 2n, evidenceHash: 'a'.repeat(64), creation: fixture.creation } as MimirBetaEligiblePool;
+  const store = new Map<Address, Acc>(Object.entries(sources.accounts as Record<string, { owner: string; data: string }>).map(([a, x]) =>
+    [a as Address, { owner: x.owner as Address, executable: false, data: Uint8Array.from(Buffer.from(x.data, 'base64')) }]));
+  for (const x of fixture.fixtureAccounts) store.set(x.address, x);
+  if (!store.has(c.baseMint)) store.set(c.baseMint, mint(9));
+  const multiId = addr(87), childId = await V1.deriveMimirV1ClassicFeedId(c.baseMint, c.quoteMint, 3);
+  const [multiFeed] = await V1.findMimirV1ClassicFeedPda(programId, multiId), [childFeed] = await V1.findMimirV1ClassicFeedPda(programId, childId);
+  two.set(getAddressEncoder().encode(multiFeed), 48); two.set(getAddressEncoder().encode(multiId), 16);
+  one.set(getAddressEncoder().encode(childFeed), 48); one.set(getAddressEncoder().encode(childId), 16);
+  store.set(multiFeed, { owner: programId, executable: false, data: two });
+  const rpc = await chain(store);
+  await asTreasury(store);
+  const input = { authority: payer, ticker: 'MIXN', quoteMint, displayName: '', policy: compositePolicy, identity: { asset: addr(90), agentUri: '' },
+    creatorCollateralTokenAccount: addr(71), components: [
+      { feedId: multiId, sourceConfig: addr(84), quantityX64: 1n << 64n },
+      { feedId: addr(91), sourceConfig: addr(92), quantityX64: 1n << 64n, createClassic: { baseMint: c.baseMint, ticker: 'KIDS', pool, policy, variant: 3,
+        identity: { asset: addr(93), agentUri: '' } } }] };
+  const spy = vi.spyOn(review, 'prepareReview').mockImplementation(async (a) => ({ step: a.step, review: { simulation: { contextSlot: 9n } },
+    transaction: { serializedTransaction: new Uint8Array(900), packet: { accountCount: 20, instructionCount: 1, signatureCount: 1 } } }) as never);
+  const observe = vi.spyOn(review, 'observeMimirBetaReceiptChain').mockResolvedValue([{ state: 'finalized' }] as never);
+  const first = await prepareV1CompositeFeedJourney(deps(rpc), { input } as never, rpc as never);
+  store.set(childFeed, { owner: programId, executable: false, data: one });
+  const state = { schema: 'mimir-beta-composite-journey-state', version: 1, intentHash: first.intentHash, inputRevision: 0, operations: [
+    { operationId: 'child:1', definitionHash: '', identity: input.components[1]!.createClassic!.identity, canonicalDraftJson: (await review.createDraftHash({ variant: 3 })).canonicalDraftJson,
+      receipts: [{ signature: 'sig', stepId: 'classic:activate' }] }] };
+  const j = await prepareV1CompositeFeedJourney(deps(rpc), { input, state } as never, rpc as never).finally(() => { spy.mockRestore(); observe.mockRestore(); });
+  const plan = await V1.planMimirV1Mode7CompositeCreation({ programId, payer, ticker: 'MIXN', quoteMint, read: async (a) => store.get(a)?.data ?? null,
+    children: [{ feed: multiFeed, quantityX64: 1n << 64n }, { feed: childFeed, quantityX64: 1n << 64n, embedded: true }], priceExponent: compositePolicy.priceExponent });
   expect([first.next?.operationId, j.next?.operationId, j.next?.plan.feed]).toEqual(['child:1', 'root', plan.composite]);
   expect([first.root?.feedId, first.root?.feed, j.root?.feedId, j.root?.feed]).toEqual([plan.feedId, plan.composite, plan.feedId, plan.composite]);
 });

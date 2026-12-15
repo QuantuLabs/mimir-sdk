@@ -16,10 +16,10 @@ import { createMimirBetaStageReceipt, type MimirBetaExpectedWrite, type MimirBet
 import { buildMimirBetaComputeUnitLimitInstruction } from '../beta/liveAbi.js';
 import { isMimirClassicIntervalRecipe, type MimirClassicRowRecipe } from '../beta/live.js';
 import type { MimirBetaEligiblePool } from '../beta/discovery.js';
-import { deriveMimirV1ClassicFeedId, findMimirV1AdminConfigPda, findMimirV1AssociatedTokenAddress, findMimirV1ClassicFeedPda, findMimirV1RegistryPda, findMimirV1SourceConfigAddress, findMimirV1TickerClaimPda, mimirV1CompositeRefreshFeeCap, planMimirV1ChildFirstRefresh } from '../v1/build.js';
+import { deriveMimirV1ClassicFeedId, findMimirV1AdminConfigPda, findMimirV1AssociatedTokenAddress, findMimirV1ClassicFeedPda, findMimirV1RegistryPda, findMimirV1SourceConfigAddress, findMimirV1TickerClaimPda, mimirV1CompositeRefreshFeeCap, mimirV1PointChild, planMimirV1ChildFirstRefresh } from '../v1/build.js';
 import { mimirV1RefreshComputeUnitLimit } from '../v1/cost.js';
 import { mimirV1SnapshotChildren } from '../v1/composite.js';
-import { mimirV1Mode7ChildRefusal } from '../v1/mode7.js';
+import { mimirV1Mode7ChildOverLimit, mimirV1Mode7ChildRefusal } from '../v1/mode7.js';
 import { MIMIR_FUSED_CLASSIC_TAG } from '../beta/classicExecution.js';
 import { compositeFit, prepareV1SimpleFeed, prepareV1CompositeFeedJourney, observeV1Operation, type V1CreationDependencies } from './v1-create.js';
 import { prepareCollateralPurchase } from './collateral-purchase.js';
@@ -72,7 +72,7 @@ export type StepEvent = { kind: StepKind; state: 'prepared' | 'signed' | 'sent' 
 /** `pending`: a step was sent but its outcome is unknown (RPC unreachable); call `planFeed` again later to resume. `signatures` holds every sent step (slot 0n: not confirmed). */
 export type FeedReceipt = { state: 'ready' | 'failed' | 'pending'; feed: string; signatures: { kind: StepKind; signature: string; slot: bigint; lastValidBlockHeight?: string; sentSlot?: string }[]; price: Price | null; error?: MimirError };
 
-const fail = (code: MimirErrorCode, message: string, cause?: unknown, retry: 'never' | 'later' = 'never'): never => { throw new MimirError(code, message, retry, { cause }); };
+const fail = (code: MimirErrorCode, message: string, cause?: unknown, retry: 'never' | 'later' | 'now' = code === 'PLAN_STALE' ? 'now' : 'never'): never => { throw new MimirError(code, message, retry, { cause }); };
 const SIGNATURE_FEE = 5_000n, PRIORITY_MICRO_LAMPORTS = 10_000n;
 const networkFee = (cu: number, signatures = 1) => SIGNATURE_FEE * BigInt(signatures) + BigInt(cu) * PRIORITY_MICRO_LAMPORTS / 1_000_000n;
 const NO_TARIFF: Tariff = { tariffColaRaw: 0n, tariffCola: '0' };
@@ -259,6 +259,7 @@ const typedError = (error: unknown): never => {
     throw new MimirError('UNPRICEABLE', error.message.replace(/^DLMM_POINT_UNQUALIFIED:/, ''), 'later', { cause: error,
       hint: 'The pool cannot publish a current point now (market state): retry later, or pass recipe: "native-bounded" or "default".' });
   }
+  if (error instanceof MimirBetaError && error.code === 'TRANSACTION_TOO_LARGE') fail('INVALID_INPUT', error.message.replace(/^TRANSACTION_TOO_LARGE:/, ''), error);
   if (error instanceof MimirBetaError && error.code === 'INVALID_ARGUMENT') {
     const reason = error.message.replace(/^INVALID_ARGUMENT:/, ''), mint = /^(base|quote) mint address invalid$/.exec(reason);
     fail('INVALID_INPUT', mint ? `${mint[1]}Mint is not a valid mint address` : reason, error);
@@ -716,13 +717,15 @@ export type CompositeComponent = { feed: string; quantity: string };
 export type CompositeArgs = { payer: string; ticker: string; components: CompositeComponent[]; quote: 'USDC' | 'SOL'; displayName?: string;
   rpc?: string; wsUrl?: string; buildSwap?: BuildSwap; mediaMemoSha?: string; session?: PurchaseSession };
 export type CompositePlan = { kind: 'composite'; args: CompositeArgs; feed: string; feedId: string; ticker: string;
-  /** `snapshot`: a classic read through its published snapshot (`mimirV1SnapshotChildren`); others embed their one row. */
-  components: { feed: string; feedId: string; ticker: string; quantityX64: bigint; snapshot?: true }[]; steps: PlannedStep[]; prompts: number; totalLamports: bigint;
+  /** `snapshot`: a classic read through its published snapshot (`mimirV1SnapshotChildren`); others embed their one row. `point`: such a
+   *  classic with a current-point or DUAL row, refreshed in the index's own transaction (`mimirV1PointChild`). */
+  components: { feed: string; feedId: string; ticker: string; quantityX64: bigint; snapshot?: true; point?: true }[]; steps: PlannedStep[]; prompts: number; totalLamports: bigint;
   activationFeeLamports: bigint; maxRefreshFeeLamports?: bigint; warnings: string[]; accounts?: CompositeAccounts;
   /** The transaction-level error of a component's simulated refresh at planning (a payer without SOL): no verdict, so a paid step is refused until planned again. */
   unchecked?: string } & Tariff;
 /** Accounts locked by CREATE + first price in one transaction and by the refresh alone. `split`: CREATE, then the first price, one more approval. */
-export type CompositeAccounts = { createAndPrice: number; refresh: number; limit: number; mode: 'single' | 'split' };
+/** `limits`: the index's per-component caps, checked against each snapshot child's simulated price before a split-mode purchase and CREATE. */
+export type CompositeAccounts = { createAndPrice: number; refresh: number; limit: number; mode: 'single' | 'split'; limits?: Mode7Limits };
 
 const Q64 = 1n << 64n;
 function quantityX64(text: string): bigint {
@@ -731,6 +734,7 @@ function quantityX64(text: string): bigint {
   return value || fail('INVALID_INPUT', `quantity ${text}: a number above 0, up to 9 decimals`);
 }
 
+type Mode7Limits = { maxComponentConfidenceBps: number; maxComponentDispersionBps: number };
 type CompositeContext = { rpc: Rpc; rpcUrl: string; deps: V1CreationDependencies; input: Record<string, unknown>; components: CompositePlan['components'] };
 
 async function compositeContext(args: CompositeArgs): Promise<CompositeContext> {
@@ -771,15 +775,14 @@ async function compositeContext(args: CompositeArgs): Promise<CompositeContext> 
       if (!pick) return fail('INVALID_INPUT', `${given}: not a live classic feed`);
       feeds[i] = pick.k; v1 = pick.v1!; data = of(pick.k);
     }
-    const refusal = v1.header.n < 2 ? null : mimirV1Mode7ChildRefusal(v1, data!, quoteMint, quoteMint !== SOL_QUOTE_MINT)
-      ?? (v1.owner.identityAsset ? 'its ownership was transferred' : null);
+    const refusal = v1.header.n < 2 ? null : mimirV1Mode7ChildRefusal(v1, data!, quoteMint, quoteMint !== SOL_QUOTE_MINT);
     if (refusal) fail('COMPOSITE_CHILD_MULTI_ROW', `${given}: feed ${feeds[i]} has ${v1.header.n} rows and cannot be read as a snapshot: ${refusal}`);
     return v1;
   }));
   const snapshot = mimirV1SnapshotChildren(v1s);
   const components = v1s.map((v1, i) => ({ feed: feeds[i]! as string, feedId: getAddressDecoder().decode(v1.feedId) as string,
     ticker: (() => { try { return decodeMimirBetaTicker(v1.definition.ticker); } catch { return args.components[i]!.feed; } })(), quantityX64: quantities[i]!,
-    ...(snapshot[i] ? { snapshot: true as const } : {}) }));
+    ...(snapshot[i] ? { snapshot: true as const, ...(mimirV1PointChild(v1) ? { point: true as const } : {}) } : {}) }));
   if (new Set(components.map((c) => c.feedId)).size !== components.length) fail('INVALID_INPUT', 'a component appears twice');
   const deps = { deployment: MIMIR_MAINNET_DEPLOYMENT, rpc, rpcUrl, rowVectors: rowVectorsOf(rpcUrl), isTransportError } as unknown as V1CreationDependencies;
   const authority = args.payer as Address;
@@ -820,10 +823,10 @@ async function planCompositeRaw(args: CompositeArgs): Promise<CompositePlan> {
     return plan(own.feed, own.feedId, [...pre, { kind: 'first-price', costLamports, ...(pre.length ? { maxRefreshFeeLamports: last } : {}) }],
       cap, 0n, [`${args.ticker} is your index without a price yet: only its first price remains`, FIRST_PRICE_ESTIMATE]);
   }
-  const { maxComponentConfidenceBps, refreshInstruction, ...accounts } = await fresh(() => compositeFit(c.deps, c.input as never)).catch(typed) as CompositeAccounts & { maxComponentConfidenceBps?: number; refreshInstruction?: MimirBetaInstruction };
+  const { refreshInstruction, ...accounts } = await fresh(() => compositeFit(c.deps, c.input as never)).catch(typed) as CompositeAccounts & { refreshInstruction?: MimirBetaInstruction };
   const facts = await compositeFunding(c);
   const maxRefreshFeeLamports = facts.maxRefreshFeeLamports ?? 0n;
-  const check = accounts.mode === 'split' ? await componentsFresh(c, args.payer, args.ticker, maxComponentConfidenceBps) : undefined;
+  const check = accounts.mode === 'split' ? await componentsFresh(c, args.payer, args.ticker, accounts.limits) : undefined;
   unchecked = check?.unchecked;
   const { steps: childSteps, feeLamports: childFees } = childPriceSteps(c, check?.refreshes ?? [], args.payer, refreshInstruction);
   const firstPrice = firstPriceCost(facts.refreshRows ?? c.components.length, maxRefreshFeeLamports - childFees);
@@ -846,10 +849,11 @@ async function planCompositeRaw(args: CompositeArgs): Promise<CompositePlan> {
 }
 
 /**
- * Split mode, before any purchase: each component's own refresh, simulated, must leave it fresh, and a snapshot child's published interval
- * within `maxConfidenceBps`. A transaction-level failure (an unfunded payer) gives no verdict: `unchecked` holds it. Returns each component's refresh.
+ * Split mode, before any purchase and again before CREATE: each component's own refresh, simulated, must leave it fresh, and a snapshot
+ * child's published price within the index limits (`mimirV1Mode7ChildOverLimit`). A transaction-level failure (an unfunded payer) gives no
+ * verdict: `unchecked` holds it. Returns each component's refresh.
  */
-async function componentsFresh(c: CompositeContext, payer: string, ticker: string, maxConfidenceBps?: number) {
+async function componentsFresh(c: CompositeContext, payer: string, ticker: string, limits?: Mode7Limits) {
   const block = (await c.rpc.getLatestBlockhash({ commitment: 'confirmed' }).send()).value;
   const refreshes: Awaited<ReturnType<typeof refreshInstructions>>[] = [];
   let unchecked: string | undefined;
@@ -864,7 +868,8 @@ async function componentsFresh(c: CompositeContext, payer: string, ticker: strin
     if (err && !err.InstructionError) { unchecked ??= JSON.stringify(err, (_k, v) => typeof v === 'bigint' ? Number(v) : v); continue; }
     const price = !err && account ? await decodePrice({ address: k.feed, owner: account.owner, executable: false, data: fromBase64(account.data[0]) }, { slot: BigInt(sim.context.slot) }) : null;
     if (price?.status !== 'fresh' && !(price?.status === 'needs-refresh' && price.slot >= BigInt(sim.context.slot))) fail('UNPRICEABLE', `${k.ticker}: its price is not fresh now (${err ? JSON.stringify(err, (_k, v) => typeof v === 'bigint' ? Number(v) : v) : price?.status ?? 'unread'}), so ${ticker} would get no first price. Choose other components. Nothing was sent.`);
-    if (k.snapshot && maxConfidenceBps !== undefined && price && price.confidenceBps > maxConfidenceBps) fail('UNPRICEABLE', `${k.ticker}: its interval ${price.confidenceBps} bps is above the index limit ${maxConfidenceBps} bps, so ${ticker} would get no first price. Choose other components. Nothing was sent.`);
+    const over = k.snapshot && limits && price ? mimirV1Mode7ChildOverLimit(price, limits) : null;
+    if (over) fail('UNPRICEABLE', `${k.ticker}: its ${over.metric} ${over.valueBps} bps is above the index limit ${over.limitBps} bps, so ${ticker} would get no first price. Choose other components. Nothing was sent.`);
   }
   return { refreshes, unchecked };
 }
@@ -873,10 +878,10 @@ async function componentsFresh(c: CompositeContext, payer: string, ticker: strin
 function childPriceSteps(c: CompositeContext, refreshes: readonly Awaited<ReturnType<typeof refreshInstructions>>[], payer: string, index?: MimirBetaInstruction): { steps: PlannedStep[]; feeLamports: bigint } {
   const id = (k: { feedId: string }) => getAddressEncoder().encode(k.feedId as Address), order = (a: { feedId: string }, b: { feedId: string }) => {
     const x = id(a), y = id(b), i = x.findIndex((v, j) => v !== y[j]); return i < 0 ? 0 : x[i]! - y[i]!; };
-  const kids = c.components.flatMap((k, i) => k.snapshot && refreshes[i] ? [{ ...k, refresh: refreshes[i]! }] : []).sort(order).map((k) => k.refresh);
+  const kids = c.components.flatMap((k, i) => k.snapshot && refreshes[i] ? [{ ...k, refresh: refreshes[i]! }] : []).sort(order);
   if (!kids.length) return { steps: [], feeLamports: 0n };
-  const fee = new Map(kids.flatMap((r) => r.instructions.map((ix) => [ix, r.refreshFeeLamports ?? 0n] as const)));
-  const fees = planMimirV1ChildFirstRefresh(kids.map((r) => r.instructions), index ? [index] : [], payer as Address).slice(0, -1)
+  const fee = new Map(kids.flatMap((k) => k.refresh.instructions.map((ix) => [ix, k.refresh.refreshFeeLamports ?? 0n] as const)));
+  const fees = planMimirV1ChildFirstRefresh(kids.map((k) => k.refresh.instructions), index ? [index] : [], payer as Address, 64, [], kids.map((k) => !!k.point)).slice(0, -1)
     .map((group) => group.reduce((sum, ix) => sum + (fee.get(ix) ?? 0n), 0n));
   return { steps: fees.map((f): PlannedStep => ({ kind: 'child-price', costLamports: networkFee(1_400_000) + f, maxRefreshFeeLamports: f })), feeLamports: fees.reduce((sum, f) => sum + f, 0n) };
 }
@@ -913,6 +918,10 @@ async function prepareCompositeRaw(plan: CompositePlan, index: number): Promise<
       networkFeeLamports: purchase.networkFeeLamports, writes: [], firstPrice: false, reviewHash: t.messageHash,
       simulation: { slot: purchase.simulationSlot, unitsConsumed: null, computeUnitLimit: t.config.computeUnitLimit, bytes: t.serializedTransaction.length },
       cola: { minimumOutRaw: purchase.minimumOutputRaw, inputLamports: purchase.inputLamports } } };
+  }
+  if (plan.accounts?.mode === 'split') {
+    const check = await componentsFresh(c, plan.args.payer, plan.ticker, plan.accounts.limits);
+    if (check.unchecked) fail('PLAN_STALE', `${plan.ticker}: its components could not be simulated (${check.unchecked}); plan again`);
   }
   const j = await journey(c).catch(typed);
   same(j.root?.feed);

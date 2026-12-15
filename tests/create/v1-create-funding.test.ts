@@ -68,8 +68,8 @@ async function chain(store: Map<Address, Acc>, balance: bigint | null, archive =
 }
 const deps = (rpc: object) => ({ deployment: { mimirProgramId: programId, cluster: 'mainnet-beta', mplCoreProgramId: V1.MIMIR_V1_MPL_CORE_PROGRAM_ID }, rpc, rpcUrl: 'http://127.0.0.1:8899', rowVectors }) as never;
 
-async function classicCase(seed: number, baseMint?: Address, family: 'raydium-clmm' | 'meteora-dlmm' = 'raydium-clmm') {
-  const fixture = await makeBetaCaptureFixture(family, { seed, quoteMint: USDC_QUOTE_MINT, ...(baseMint ? { baseMint } : {}) });
+async function classicCase(seed: number, baseMint?: Address, family: 'raydium-clmm' | 'meteora-dlmm' = 'raydium-clmm', quoteMint: Address = USDC_QUOTE_MINT) {
+  const fixture = await makeBetaCaptureFixture(family, { seed, quoteMint, ...(quoteMint === USDC_QUOTE_MINT ? {} : { quoteDecimals: 9 }), ...(baseMint ? { baseMint } : {}) });
   const c = await decodeMimirBetaCaptureCandidate(fixture.input);
   const pool = { eligibility: 'eligible', family, programId: c.programId, pool: c.pool, descriptorId: c.descriptorId,
     descriptorHash: c.descriptorHash, readPlan: fixture.input.expectedPlan, canonicalMint0: c.canonicalMint0, canonicalMint1: c.canonicalMint1,
@@ -745,13 +745,14 @@ it('S3 the facade plan reads its tariff from the AdminConfig account, and the sp
     // The server split on that real plan: one buy, then create+price, also when the landed buy is replayed from `after`.
     const Facade = await import('../../src/create/facade.js'), Token = await import('../../src/create/token.js');
     const { Keypair } = await import('@solana/web3.js'), { compileMimirBetaTransactionV1 } = await import('../../src/beta/transactionV1.js');
-    const kp = Keypair.fromSeed(new Uint8Array(32).fill(5)), me = kp.publicKey.toBase58(), sends: string[] = [], wires = new Map<string, string>();
+    const kp = Keypair.fromSeed(new Uint8Array(32).fill(5)), me = kp.publicKey.toBase58(), sends: string[] = [], sims: boolean[] = [], wires = new Map<string, string>();
     const wire = (program: string) => compileMimirBetaTransactionV1({ feePayer: me as never, recentBlockhash: '11111111111111111111111111111111', lastValidBlockHeight: 99n,
       instructions: [{ programAddress: program as never, accounts: [{ address: me as never, isSigner: true, isWritable: true }], data: Uint8Array.of(1) }] });
     mock.module(new URL('../../src/create/token.ts', import.meta.url).href, { namedExports: { ...Token,
       resolveToken: async (mint: string) => ({ mint, symbol: 'SOLX', verified: true, warnings: [] }), existingFeeds: async () => [] } });
     mock.module(new URL('../../src/create/facade.ts', import.meta.url).href, { namedExports: { ...Facade,
       facadeRpc: () => ({ getSignatureStatuses: ([x]: string[]) => ({ send: async () => ({ value: [wires.has(x) ? { slot: 5, err: null, confirmationStatus: 'finalized' } : null] }) }),
+        simulateTransaction: (_wire: string, config: { sigVerify?: boolean }) => ({ send: async () => { sims.push(!!config.sigVerify); return { value: { err: null } }; } }),
         getTransaction: (x: string) => ({ send: async () => { if (!wires.has(x)) return null; const f = await Facade.wireFacts(Buffer.from(wires.get(x)!, 'base64')); return { version: 'legacy', transaction: { message: { accountKeys: [f.signers[0], ...f.programs], instructions: f.programs.map((_, i) => ({ programIdIndex: i + 1 })) } } }; } }) }),
       submit: async (_r: unknown, _w: string, signed: Uint8Array, signature: string) => { sends.push(signature); wires.set(signature, Buffer.from(signed).toString('base64')); return { outcome: 'confirmed', slot: 5n }; },
       prepareStep: async (p: { steps: { kind: string }[] }, i: number) => ({ kind: p.steps[i]!.kind, index: i,
@@ -763,7 +764,7 @@ it('S3 the facade plan reads its tariff from the AdminConfig account, and the sp
     const first = await post({});
     const second = await post({ resume: first, signed: await browser.sign(first.step) });
     const replay = await post({ resume: { ...second, state: 'ready', feed: second.step.feed } });
-    expect([first.step.kind, second.step.kind, replay.step.kind, sends.length]).toEqual(['buy-cola', 'create+price', 'create+price', 1]);
+    expect([first.step.kind, second.step.kind, replay.step.kind, sends.length, sims]).toEqual(['buy-cola', 'create+price', 'create+price', 1, [true]]);
   } finally { await server.close(); }
 });
 
@@ -803,4 +804,61 @@ it('a mixed V1 set the program refuses (DLMM native + CLMM spot: bounded 5000 bp
   const error = await prepareV1SimpleFeed(deps(rpc), { authority: payer, ticker: 'MIXD', baseMint: a.c.baseMint, quoteMint: a.c.quoteMint, pools: [a.pool, b.pool],
     recipes: ['native-bounded', null], policy, creatorCollateralTokenAccount: ata, ...FULL_SOL } as never).then(() => undefined, (e: unknown) => e) as beta.MimirBetaError;
   expect([error?.code, error instanceof beta.MimirBetaCollateralRequiredError, error?.message]).toEqual(['CLASSIC_BOUNDED_WEIGHT_INSUFFICIENT', false, error?.message]);
+});
+
+const SOL = 'So11111111111111111111111111111111111111112' as Address;
+/** Two new children (and their tickers) under one index, each on its own CLMM pool in `quote`. */
+async function newChildren(tickers: readonly string[], quote: Address = USDC_QUOTE_MINT) {
+  const children = await Promise.all(tickers.map((_, i) => classicCase(41 + i, addr(141 + i), 'raydium-clmm', quote)));
+  const store = new Map(children.flatMap((x) => [...x.store]));
+  const components = children.map(({ c, pool }, i) => ({ feedId: addr(80 + i), sourceConfig: addr(90 + i), quantityX64: 1n << 64n,
+    createClassic: { baseMint: c.baseMint, ticker: tickers[i]!, pool, policy, identity: { asset: addr(74 + i), agentUri: '' } } }));
+  return { store, components };
+}
+
+it.each([['SOL-funded', FULL_SOL], ['COLA', {}]] as const)('%s: an index the program cannot price is refused before any child step is prepared', async (_, funding) => {
+  const { store, components } = await newChildren(['KID0', 'KID1']);
+  const { ata, rpc } = await chain(store, 10_000n);
+  let simulations = 0;
+  const counted = { ...rpc, simulateTransaction: (...a: Parameters<typeof rpc.simulateTransaction>) => { simulations++; return rpc.simulateTransaction(...a); } };
+  // A SOL-quoted index over two USDC-quoted new children: the drafted root refuses them by quote, before any purchase or child review.
+  const input = { authority: payer, ticker: 'ROOT', quoteMint: SOL, displayName: '', policy: compositePolicy, identity: { asset: addr(73), agentUri: '' },
+    creatorCollateralTokenAccount: ata, components, ...funding };
+  const error = await prepareV1CompositeFeedJourney(deps(counted), { input } as never, counted as never).then(() => undefined, (e: unknown) => e) as Error | undefined;
+  expect(error?.message).toMatch(/quotes neither the composite quote nor SOL/);
+  expect(error instanceof beta.MimirBetaCollateralRequiredError).toBe(false);
+  expect(simulations).toBe(0);
+});
+
+it.each([['an allowance-covered child beside a paid root', ['K', 'KIDB'], 'ROOT', 1_000n], ['a paid child under an allowance-covered root', ['KIDA', 'KIDB'], 'R', 1_000n]] as const)(
+  'SOL-funded %s: the allowance burns nothing, each paid ticker burns its tariff', async (_, tickers, root, required) => {
+  const { store, components } = await newChildren(tickers);
+  const { ata, rpc } = await chain(store, 0n);
+  const input = { authority: payer, ticker: root, quoteMint: USDC_QUOTE_MINT, displayName: '', policy: compositePolicy, identity: { asset: addr(73), agentUri: '' },
+    creatorCollateralTokenAccount: ata, components, ...FULL_SOL };
+  const error = await facts(prepareV1CompositeFeedJourney(deps(rpc), { input } as never, rpc as never));
+  expect([error.requiredAmountRaw, error.shortfallRaw]).toEqual([required, required]);
+  expect(error.compositeJourney!.packets.map((p) => p.operationId)).toEqual(['child:0', 'child:1', 'root']);
+});
+
+it('a new SOL-quoted child of a SOL-quoted index reads its USDC conversion through the SOL/USDC feed; the index has none', async () => {
+  const { store, components } = await newChildren(['KIDA', 'KIDB'], SOL);
+  const [solFeed] = await V1.findMimirV1SolFeedPda(programId, USDC_QUOTE_MINT);
+  const bytes = new Uint8Array(readFileSync('tests/fixtures/layout_v1/classic/reference_usdc_cpmm_m0.bin'));
+  bytes.set(getAddressEncoder().encode(solFeed), 48);
+  bytes.set(getAddressEncoder().encode(await V1.deriveMimirV1ClassicFeedId(SOL, USDC_QUOTE_MINT, 0)), 16);
+  const image = V1.decodeV1ClassicFeed(bytes).definition.feedImage;
+  const at = bytes.findIndex((_, i) => image.every((b, j) => bytes[i + j] === b));
+  bytes.set(getAddressEncoder().encode(SOL), at + 48);
+  const d = V1.V1Layout.CLASSIC_ROWS + V1.V1Layout.ROW_DESCRIPTOR;
+  bytes[d + V1.V1Layout.D_MODE] = 2; bytes[d + V1.V1Layout.D_ADAPTER_TYPE] = 1; bytes[d + V1.V1Layout.D_ADAPTER_VERSION] = 0;
+  store.set(solFeed, { owner: programId, executable: false, data: bytes });
+  const { ata, rpc } = await chain(store, 0n);
+  const input = { authority: payer, ticker: 'ROOT', quoteMint: SOL, displayName: '', policy: compositePolicy, identity: { asset: addr(73), agentUri: '' },
+    creatorCollateralTokenAccount: ata, components, ...FULL_SOL };
+  const error = await facts(prepareV1CompositeFeedJourney(deps(rpc), { input } as never, rpc as never));
+  const drafts = Object.fromEntries(error.compositeJourney!.state.operations.map((o) => [o.operationId, JSON.parse(o.canonicalDraftJson ?? 'null')]));
+  expect([drafts['child:0']?.solFeed, drafts['child:1']?.solFeed]).toEqual([solFeed, solFeed]);
+  expect(JSON.stringify(drafts.root)).not.toContain(solFeed);
+  expect(error.compositeJourney!.packets.map((p) => p.operationId)).toEqual(['child:0', 'child:1', 'root']);
 });

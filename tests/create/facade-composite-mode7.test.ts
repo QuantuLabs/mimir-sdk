@@ -14,13 +14,15 @@ import { MimirBetaCollateralRequiredError } from '../../src/beta/errors.js';
 const payer = '6Ba7yenKXHuauCn451XN8UotWgKtZyvxPMFwcPZza2Kz', composite = 'Bb4vQ7vh6ftkZqHpZ7zFNu3eDeGHQzVdcBbSxLfzNJ2E';
 const feeds: Record<string, string> = { AAA: 'So11111111111111111111111111111111111111112', BBB: 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', CCC: 'DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263' };
 const rows: Record<string, number> = { [feeds.AAA!]: 3, [feeds.BBB!]: 1, [feeds.CCC!]: 2 };
+const pointRows = new Set<string>();
 mock.module(new URL('../../src/v1/decoders.ts', import.meta.url).href, { namedExports: { ...Decoders, decodeV1ClassicFeed: (data: Uint8Array, address: Address) => {
   const v1 = Decoders.decodeV1ClassicFeed(data, address);
-  return rows[address] ? { ...v1, header: { ...v1.header, n: rows[address]! }, owner: { ...v1.owner, identityAsset: null } } : v1;
+  const point = pointRows.has(address) ? [{ ...v1.rows[0]!, descriptor: { ...v1.rows[0]!.descriptor, mode: 5 } }, ...v1.rows.slice(1)] : v1.rows;
+  return rows[address] ? { ...v1, rows: point, header: { ...v1.header, n: rows[address]! }, owner: { ...v1.owner, identityAsset: null } } : v1;
 } } });
 let journeys = 0, cap = 1_000, idxIx: unknown, simErr: unknown = null, rootReady = false;
 mock.module(new URL('../../src/create/v1-create.ts', import.meta.url).href, { namedExports: { ...V1Create,
-  compositeFit: async () => ({ createAndPrice: 40, refresh: 0, limit: 64, mode: 'split', maxComponentConfidenceBps: cap, refreshInstruction: idxIx }),
+  compositeFit: async () => ({ createAndPrice: 40, refresh: 0, limit: 64, mode: 'split', limits: { maxComponentConfidenceBps: cap, maxComponentDispersionBps: 2_000 }, refreshInstruction: idxIx }),
   prepareV1CompositeFeedJourney: async () => { journeys++;
     if (rootReady) return { root: { feed: composite, feedId: payer }, next: { operationId: 'root', preparedStep: {} } } as never;
     throw new MimirBetaCollateralRequiredError({ authority: payer, mint: 'CoLAyH8CRuBLyr2BRDozka3dJ5XH97BSa6WpZL9NAqWL',
@@ -40,14 +42,17 @@ const shape = (width: number, indexWidth: number) => { child = { [feeds.AAA!]: i
   idxIx = ix(87, composite, 400, indexWidth); };
 shape(40, 10);
 // Execution: the snapshot children in row order (ascending feed id: AAA, CCC) grouped with the index refresh.
-const index = () => { const groups = planMimirV1ChildFirstRefresh([[child[feeds.AAA!]!], [child[feeds.CCC!]!]] as never, [idxIx] as never, payer as never);
+const index = () => { const groups = planMimirV1ChildFirstRefresh([[child[feeds.AAA!]!], [child[feeds.CCC!]!]] as never, [idxIx] as never, payer as never, 64, [],
+  [pointRows.has(feeds.AAA!), pointRows.has(feeds.CCC!)]);
   return { instructions: groups.at(-1)!, refreshFeeLamports: 9n, computeUnitLimit: 300_000, ...(groups.length > 1 ? { pre: groups.slice(0, -1), preRefreshFeeLamports: groups.slice(0, -1).map((g) => 5n * BigInt(g.length)) } : {}) }; };
 mock.module(new URL('../../src/easy/refresh.ts', import.meta.url).href, { namedExports: { refreshInstructions: async (feed: string) => !child[feed] ? index()
   : { instructions: [child[feed]], refreshFeeLamports: 5n, computeUnitLimit: 100_000 } } });
 const Price = await import('../../src/easy/price.js');
-let confidence = 50;
+let confidence = 50, widthBps = 50, dispersion = 0;
+const ONE = 1n << 64n;
 mock.module(new URL('../../src/easy/price.ts', import.meta.url).href, { namedExports: { ...Price,
-  decodePrice: async () => !priced ? { status: 'none' } : { status: 'fresh', confidenceBps: confidence, slot: 1n } } });
+  decodePrice: async () => !priced ? { status: 'none' } : { status: 'fresh', confidenceBps: confidence, dispersionBps: dispersion, slot: 1n, priceX64: ONE,
+    lowerX64: ONE - ONE * BigInt(widthBps) / 10_000n, upperX64: ONE + ONE * BigInt(widthBps) / 20_000n } } });
 let priced = true;
 const { planComposite, prepareComposite } = await import('../../src/create/facade.js');
 const { findMimirV1TickerClaimPda, findMimirV1AdminConfigPda, findMimirV1RegistryPda } = await import('../../src/v1/build.js');
@@ -94,6 +99,23 @@ for (const components of [args.components, [...args.components].reverse()]) {
 shape(40, 10);
 console.log('mode-7 child groups planned with the index refresh keys, in row order: ok');
 
+// A current-point child refreshes in the index's own transaction (its first price), in either component order; two that cannot fit there
+// with the index are refused by name before any purchase.
+shape(20, 30); pointRows.add(feeds.CCC!);
+for (const components of [args.components, [...args.components].reverse()]) {
+  const p = await planComposite({ ...args, components });
+  assert.deepEqual(p.components.filter((c) => c.point).map((c) => c.feed), [feeds.CCC]);
+  assert.deepEqual([p.steps.map((s) => s.kind), p.steps.map((s) => s.maxRefreshFeeLamports)],
+    [['buy-cola', 'create', 'child-price', 'first-price'], [undefined, undefined, 5n, 25n]]);
+  for (const i of [2, 3]) assert.equal((await prepareComposite(p, i)).kind, p.steps[i]!.kind);
+}
+pointRows.add(feeds.AAA!); methods.length = 0;
+await assert.rejects(planComposite(args), (e: { code?: string; message: string }) => e.code === 'INVALID_INPUT'
+  && e.message.includes(feeds.AAA!) && e.message.includes(feeds.CCC!) && /a transaction allows 64/.test(e.message));
+assert.ok(!methods.includes('sendTransaction'));
+pointRows.clear(); shape(40, 10);
+console.log('mode-7 point children in the index transaction: ok');
+
 // One fee cap per step: a tariff that doubles between the plan and a child step is refused before signing.
 {
   const p = await planComposite(args);
@@ -121,12 +143,18 @@ console.log('mode-7 child groups planned with the index refresh keys, in row ord
   console.log('mode-7 resume: ok');
 }
 
-// A snapshot child whose interval is above the index limit: UNPRICEABLE before any purchase step.
-confidence = 1_500; methods.length = 0;
-await assert.rejects(planComposite(args), (e: { code?: string; message: string }) => e.code === 'UNPRICEABLE' && /its interval 1500 bps is above the index limit 1000 bps/.test(e.message));
-assert.ok(!methods.includes('sendTransaction'));
-confidence = 50;
-console.log('mode-7 snapshot interval refused: ok');
+// A snapshot child above an index limit (confidence, asymmetric interval width, dispersion): UNPRICEABLE before any purchase step; at the limit it plans.
+for (const [metric, set, limit] of [['confidence', (v: number) => { confidence = v; }, 1_000], ['interval width', (v: number) => { widthBps = v; }, 1_000],
+  ['dispersion', (v: number) => { dispersion = v; }, 2_000]] as const) {
+  set(limit);
+  assert.equal((await planComposite(args)).steps[0]!.kind, 'buy-cola');
+  set(limit + 1); methods.length = 0;
+  await assert.rejects(planComposite(args), (e: { code?: string; message: string }) => e.code === 'UNPRICEABLE'
+    && e.message.includes(`its ${metric} ${limit + 1} bps is above the index limit ${limit} bps`) && /Nothing was sent/.test(e.message));
+  assert.ok(!methods.includes('sendTransaction'));
+  confidence = widthBps = 50; dispersion = 0;
+}
+console.log('mode-7 snapshot limits refused: ok');
 
 // A payer without SOL when the plan is made: no component refresh can be simulated and the plan holds that error. Still unfunded, a paid
 // step fails on its own funding; once funded, each paid step is refused until planned again.
