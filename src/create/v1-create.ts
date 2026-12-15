@@ -25,6 +25,7 @@ import { MIMIR_ONE_CHAR_ALLOWANCE_LEN } from '../beta/oneChar.js';
 import type { MimirBetaAccount, MimirBetaInstruction } from '../beta/types.js';
 import { prepareReview } from './review.js';
 import { CompositeExistsError, ReviewIntentChangedError, UnpriceableFeedError } from './errors.js';
+import { MimirError } from '../easy/error.js';
 import { SolCreationContext, type MimirBetaFundingCosts } from './creation-context.js';
 import { decodeMimirBrowserSourceRingV1 as decodeSourceObservationRingV1Header } from '../internal/nativeMonoRefreshCore.js';
 import { CREATE_COMPUTE_UNIT_LIMIT, classicLiveGap, liveGapRefusal, mediaMemoInstruction, medianX64, readPoolPrices, RENT_SYSVAR, rentExemptLamports,
@@ -305,20 +306,18 @@ const ringOf = (ring: Uint8Array) => { try { return decodeSourceObservationRingV
 
 let slotMeasure: Readonly<{ key: string; at: number; ms: Promise<number> }> | undefined;
 let lastSlotMs: Readonly<{ key: string; ms: number }> | undefined;
-/** Nodes write one performance sample a minute and a pruned ledger can hold none: reuse the last measurement, else poll until the next sample. */
+/** Performance samples, else the Clock; a node with neither reuses the last measurement. */
 async function measureSlotMs(deps: V1CreationDependencies, key: string): Promise<number> {
-  for (const deadline = Date.now() + 65_000; ;) {
-    try {
-      const ms = await mimirMeasureSlotMs(deps.rpc as never);
-      lastSlotMs = { key, ms };
-      deps.onSlotMs?.(ms);
-      return ms;
-    } catch (error) {
-      if (!(error instanceof MimirBetaError && error.code === 'CREATION_CONTEXT_REQUIRED')) throw error;
-      if (lastSlotMs?.key === key) return lastSlotMs.ms;
-      if (Date.now() + 3_000 > deadline) throw error;
-      await new Promise((resolve) => setTimeout(resolve, 3_000));
-    }
+  try {
+    const ms = await mimirMeasureSlotMs(deps.rpc as never);
+    lastSlotMs = { key, ms };
+    deps.onSlotMs?.(ms);
+    return ms;
+  } catch (error) {
+    if (!(error instanceof MimirBetaError && error.code === 'CREATION_CONTEXT_REQUIRED')) throw error;
+    if (lastSlotMs?.key === key) return lastSlotMs.ms;
+    throw new MimirError('RPC', `this RPC cannot measure the slot duration: ${error.message.replace(/^[A-Z_]+:/, '')}`, 'later', { cause: error,
+      hint: 'Retry in a minute, or pass an RPC that answers getRecentPerformanceSamples with recent samples.' });
   }
 }
 /** One slot-time measurement per session and cluster, reused by every creation step for 10 minutes. */

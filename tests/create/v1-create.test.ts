@@ -579,7 +579,7 @@ it('J5: an all-new two-child composite never sends the empty getMultipleAccounts
   expect(j.state.operations.map((o) => o.operationId)).toEqual(['child:0', 'child:1', 'root']);
 });
 
-it('D-T20-1: a pruned ledger holding no performance sample yet delays the Classic draft until the next sample, never refuses it', async () => {
+it('D-T20-1: a node without performance samples sizes the Classic draft from the Clock; with neither, the draft refuses with RPC naming the method', async () => {
   const fixture = await makeBetaCaptureFixture('raydium-clmm', { seed: 11 });
   const c = await decodeMimirBetaCaptureCandidate(fixture.input);
   const pool = { eligibility: 'eligible', family: 'raydium-clmm', programId: c.programId, pool: c.pool, descriptorId: c.descriptorId,
@@ -590,17 +590,23 @@ it('D-T20-1: a pruned ledger holding no performance sample yet delays the Classi
   const store = new Map<Address, Acc>(fixture.fixtureAccounts.map((x) => [x.address, x]));
   if (!store.has(c.baseMint)) store.set(c.baseMint, mint(9));
   if (!store.has(c.quoteMint)) store.set(c.quoteMint, mint(6));
-  let calls = 0;
-  const rpc = { ...await chain(store), getRecentPerformanceSamples: () => ({ send: async () => calls++ < 2 ? [] : [{ numSlots: 120, samplePeriodSecs: 60 }] }) };
-  vi.useFakeTimers({ toFake: ['setTimeout'] });
-  try {
-    const draft = draftV1Classic({ ...deps(rpc) as object, rpcUrl: 'http://127.0.0.1:8898' } as never,
-      { authority: payer, ticker: 'SOLX', baseMint: c.baseMint, quoteMint: c.quoteMint, pools: [pool], policy } as never);
-    draft.catch(() => {});
-    await vi.advanceTimersByTimeAsync(10_000);
-    expect((await draft).core[0]!.data[0]).toBe(93);
-    expect(calls).toBe(3);
-  } finally { vi.useRealTimers(); }
+  const base = await chain(store);
+  const clock = new Uint8Array(40), schedule = new Uint8Array(33);
+  new DataView(clock.buffer).setBigUint64(0, 120n, true); new DataView(clock.buffer).setBigInt64(32, 60n, true);
+  new DataView(schedule.buffer).setBigUint64(0, 432_000n, true);
+  const sysvar = (d: Uint8Array) => ({ owner: 'Sysvar1111111111111111111111111111111111111', executable: false, lamports: 1n, data: [Buffer.from(d).toString('base64'), 'base64'] });
+  const rpc = (now: Uint8Array) => ({ ...base, getRecentPerformanceSamples: () => ({ send: async () => [] }),
+    getMultipleAccounts: (xs: readonly Address[]) => xs[0] === 'SysvarC1ock11111111111111111111111111111111'
+      ? { send: async () => ({ context: { slot: 9n }, value: [sysvar(now), sysvar(schedule)] }) } : base.getMultipleAccounts(xs) });
+  const seen: number[] = [];
+  const draft = (now: Uint8Array, rpcUrl: string) => draftV1Classic({ ...deps(rpc(now)) as object, rpcUrl, onSlotMs: (ms: number) => seen.push(ms) } as never,
+    { authority: payer, ticker: 'SOLX', baseMint: c.baseMint, quoteMint: c.quoteMint, pools: [pool], policy } as never);
+  expect((await draft(clock, 'http://127.0.0.1:8898')).core[0]!.data[0]).toBe(93);
+  expect(seen).toEqual([500]);
+  const young = new Uint8Array(clock);
+  new DataView(young.buffer).setBigInt64(32, 59n, true);
+  const refused = await draft(young, 'http://127.0.0.1:8897').catch((e) => e);
+  expect([refused.code, refused.retry, /getRecentPerformanceSamples/.test(refused.hint)]).toEqual(['RPC', 'later', true]);
 });
 
 it('one-character Classic and composite spend the allowance, never a COLA burn, so a wallet without a COLA ATA passes the review guards', async () => {

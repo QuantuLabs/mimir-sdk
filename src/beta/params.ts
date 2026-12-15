@@ -3,6 +3,7 @@ import { betaError, MimirBetaCompositeQualityError, MimirBetaUnpriceableError, t
 import { mimirBetaSourceQualityFloorBps, type MimirBetaClassicPolicy, type MimirBetaCompositePolicy } from "./creation.js";
 import type { MimirClassicRowRecipe } from "./live.js";
 import type { MimirBetaSourceFamily } from "./types.js";
+import { mimirBetaRpcAccountBytes } from "./rpc.js";
 
 /**
  * Every margin of the auto creation parameters, in one place. A sealed parameter is never the exact measurement: it is the
@@ -89,13 +90,32 @@ export interface MimirParamWidening {
 
 export interface MimirPerformanceSampleRpc {
   getRecentPerformanceSamples(limit?: number): { send(): Promise<readonly Readonly<{ numSlots: bigint | number; samplePeriodSecs: number }>[]> };
+  getMultipleAccounts?(addresses: readonly Address[], config: object): { send(): Promise<{ value: readonly unknown[] }> };
 }
 
-/** Fastest slot duration (ms) over the node's recent performance samples; ages sized from it keep at least their target in seconds. */
+const CLOCK = "SysvarC1ock11111111111111111111111111111111" as Address, EPOCH_SCHEDULE = "SysvarEpochSchedu1e111111111111111111111111" as Address;
+/** Average slot duration (ms) since the epoch's first slot, from the Clock and EpochSchedule sysvars in one read; null under a minute into the epoch. */
+export async function mimirClockSlotMs(rpc: Required<Pick<MimirPerformanceSampleRpc, "getMultipleAccounts">>): Promise<number | null> {
+  const { value } = await rpc.getMultipleAccounts([CLOCK, EPOCH_SCHEDULE], { encoding: "base64" }).send();
+  const [clock, schedule] = [0, 1].map((i) => mimirBetaRpcAccountBytes((value[i] as { data?: unknown } | null)?.data));
+  if (!clock || clock.length < 40 || !schedule || schedule.length < 33) return null;
+  const c = new DataView(clock.buffer, clock.byteOffset, clock.byteLength), e = new DataView(schedule.buffer, schedule.byteOffset, schedule.byteLength);
+  const slot = c.getBigUint64(0, true), epoch = c.getBigUint64(16, true), seconds = c.getBigInt64(32, true) - c.getBigInt64(8, true);
+  const firstNormalEpoch = e.getBigUint64(17, true);
+  const first = epoch <= firstNormalEpoch ? ((1n << epoch) - 1n) * 32n : (epoch - firstNormalEpoch) * e.getBigUint64(0, true) + e.getBigUint64(25, true);
+  return slot > first && seconds >= 60n ? Number(seconds) * 1_000 / Number(slot - first) : null;
+}
+
+/**
+ * Fastest slot duration (ms) over the node's recent performance samples; ages sized from it keep at least their target in seconds.
+ * A node without samples: the epoch's average from the Clock (`mimirClockSlotMs`).
+ */
 export async function mimirMeasureSlotMs(rpc: MimirPerformanceSampleRpc, limit = 30): Promise<number> {
   const ms = (await rpc.getRecentPerformanceSamples(limit).send())
     .filter((s) => Number(s.numSlots) > 0 && s.samplePeriodSecs > 0).map((s) => s.samplePeriodSecs * 1_000 / Number(s.numSlots));
-  return ms.length ? Math.min(...ms) : betaError("CREATION_CONTEXT_REQUIRED", "no recent performance sample to measure the slot duration");
+  if (ms.length) return Math.min(...ms);
+  return (rpc.getMultipleAccounts ? await mimirClockSlotMs(rpc as Required<MimirPerformanceSampleRpc>) : null)
+    ?? betaError("CREATION_CONTEXT_REQUIRED", "getRecentPerformanceSamples returned no sample and the Clock sysvar covers under a minute of this epoch: the slot duration is not measurable");
 }
 
 /** Slots covering `ageTargetSeconds × ageHeadroom` at `slotMs`, within the u16 program field. */

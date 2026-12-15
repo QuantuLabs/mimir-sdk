@@ -135,9 +135,23 @@ assert.throws(() => mimirAutoClassicPolicy({ rows: [clmm(1, 1)], slotMs: SLOT_MS
 const lowered = mimirAutoCompositePolicy({ rows: wallst, slotMs: SLOT_MS, priceExponent: -8, overrides: { maxComponentDispersionBps: 100 } }).policy;
 assert.throws(() => assertMimirPriceable({ kind: "composite", policy: lowered, rows: wallst }), code("COMPOSITE_QUALITY_INCOMPATIBLE"));
 
-// Slot duration: the fastest recent performance sample; no sample, no ages.
+// Slot duration: the fastest recent performance sample.
 const samples = (rows: { numSlots: number; samplePeriodSecs: number }[]) => ({ getRecentPerformanceSamples: () => ({ send: async () => rows }) });
 assert.equal(await mimirMeasureSlotMs(samples([{ numSlots: 150, samplePeriodSecs: 60 }, { numSlots: 160, samplePeriodSecs: 60 }, { numSlots: 0, samplePeriodSecs: 60 }])), 375);
 await assert.rejects(mimirMeasureSlotMs(samples([])), code("CREATION_CONTEXT_REQUIRED"));
+// No sample: the epoch's average from the Clock and EpochSchedule sysvars (warmup epochs double from 32 slots).
+const sysvars = (slot: bigint, epoch: bigint, seconds: bigint, warmup = false) => {
+  const clock = new Uint8Array(40), c = new DataView(clock.buffer), schedule = new Uint8Array(33), e = new DataView(schedule.buffer);
+  c.setBigUint64(0, slot, true); c.setBigInt64(8, 1_700_000_000n, true); c.setBigUint64(16, epoch, true); c.setBigInt64(32, 1_700_000_000n + seconds, true);
+  e.setBigUint64(0, 432_000n, true);
+  if (warmup) { schedule[16] = 1; e.setBigUint64(17, 14n, true); e.setBigUint64(25, 524_256n, true); }
+  return [clock, schedule].map((d) => ({ data: [Buffer.from(d).toString("base64"), "base64"] }));
+};
+const clockRpc = (value: unknown[]) => ({ ...samples([]), getMultipleAccounts: () => ({ send: async () => ({ value }) }) });
+assert.equal(await mimirMeasureSlotMs(clockRpc(sysvars(700n * 432_000n + 150_000n, 700n, 60_000n))), 400);
+assert.equal(await mimirMeasureSlotMs(clockRpc(sysvars(224n + 150n, 3n, 60n, true))), 400);
+assert.equal(await mimirMeasureSlotMs(clockRpc(sysvars(2n * 432_000n + 524_256n + 150n, 16n, 60n, true))), 400);
+await assert.rejects(mimirMeasureSlotMs(clockRpc(sysvars(700n * 432_000n + 100n, 700n, 59n))), code("CREATION_CONTEXT_REQUIRED"));
+await assert.rejects(mimirMeasureSlotMs(clockRpc([null, null])), code("CREATION_CONTEXT_REQUIRED"));
 assert.throws(() => mimirAgeSlots(Number.NaN), code("CREATION_CONTEXT_REQUIRED"));
 console.log("auto params: WALLST →", auto.policy, "widened by", auto.widenedBy);
