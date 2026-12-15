@@ -25,7 +25,7 @@ mock.module(facadeUrl.href, { namedExports: { ...facade,
     const pre = Object.assign(await tx(89), { isPre: true, mimirFee: { refreshFeeLamports: 15_000n, classicRefreshFeeLamports: 5_000, writesPayer: false } });
     return Object.assign(await tx(87), { mimirFee: { refreshFeeLamports: 0n, classicRefreshFeeLamports: 5_000, writesPayer: false }, pre: [pre], childAgeSlots: 16 });
   },
-  admitSigned: async (t: { isPre?: boolean }) => ({ signature: `sig-${t.isPre ? "pre" : "last"}` }),
+  admitSigned: async (t: { isPre?: boolean; serializedMessage: Uint8Array }) => ({ admission: { serializedMessage: t.serializedMessage }, signature: `sig-${t.isPre ? "pre" : "last"}` }),
   submit: async (_r: unknown, _w: unknown, _s: unknown, signature: string) => { events.push(`submit:${signature}`); return { outcome: "confirmed", slot: landedSlot }; },
   landedBuy: async () => null,
   facadeRpc: () => ({

@@ -196,8 +196,8 @@ export class Mimir {
     const payer = this.#payer(), f = await facade(), rpc = f.facadeRpc(this.#txRpc), ws = this.#wsUrl ?? this.#txRpc.replace(/^http/, "ws"), every = this.#rpc ? 1_000 : 2_000;
     const v1 = await import("./v1/build.js"), [registry] = await v1.findMimirV1RegistryPda(v1.MIMIR_V1_MAINNET_PROGRAM_ID), { base64 } = await import("./beta/bytes.js");
     const json = (v: unknown) => JSON.stringify(v, (_k, x) => typeof x === "bigint" ? Number(x) : x);
-    // The signed transaction simulates with the registry fee it was built for and debits the payer at most its own plan.
-    const refusal = async (t: Facade.FreshPriceTx, signed: Uint8Array): Promise<{ err?: unknown; drift?: string } | null> => {
+    // The signed transaction simulates with the registry fee it was built for and debits the payer at most its own plan, at the priority fee its message carries.
+    const refusal = async (t: Facade.FreshPriceTx, signed: Uint8Array, message: Uint8Array): Promise<{ err?: unknown; drift?: string } | null> => {
       const [sim, before, reg] = await Promise.all([
         rpc.simulateTransaction(base64(signed) as never, { encoding: "base64", sigVerify: true, commitment: "confirmed",
           accounts: { encoding: "base64", addresses: [payer] } } as never).send().catch(() => undefined) as Promise<{ value: { err: unknown; accounts?: ({ lamports: number | bigint } | null)[] | null } } | undefined>,
@@ -205,7 +205,7 @@ export class Mimir {
         rpc.getAccountInfo(registry, { encoding: "base64", commitment: "confirmed" } as never).send().then((x) => (x as { value: { data: [string, string] } | null }).value).catch(() => null)]);
       if (sim?.value?.err) return { err: sim.value.err };
       const after = sim?.value?.accounts?.[0];
-      const drift = await f.freshPriceFeeDrift(t, reg ? { address: registry, data: Uint8Array.from(atob(reg.data[0]), (c) => c.charCodeAt(0)) } : null, before, after ? BigInt(after.lamports) : null);
+      const drift = await f.freshPriceFeeDrift({ ...t, config: { ...t.config, priorityFeeLamports: f.priorityFeeOf(message) } }, reg ? { address: registry, data: Uint8Array.from(atob(reg.data[0]), (c) => c.charCodeAt(0)) } : null, before, after ? BigInt(after.lamports) : null);
       return drift ? { drift } : null;
     };
     const slotNow = () => rpc.getSlot({ commitment: "confirmed" } as never).send().then(BigInt);
@@ -221,13 +221,14 @@ export class Mimir {
       const inK = landed.slot !== null && (await slotNow()) - landed.slot + 2n <= BigInt(t.childAgeSlots);
       if (!inK) Object.assign(landed, { feeds: new Set(), sigs: [], slot: null });
       const txs: (typeof t.pre)[number][] = [...t.pre.filter((g) => !feedsOf(g).every((a) => landed.feeds.has(a)) || !feedsOf(g).length), t];
-      const signed: { tx: (typeof txs)[number]; wire: Uint8Array; signature: string }[] = [];
+      const signed: { tx: (typeof txs)[number]; wire: Uint8Array; signature: string; message: Uint8Array }[] = [];
       for (const [i, tx] of txs.entries()) {
         const wire = await this.#signer!.sign(tx, { ...freshStep(tx, payer, feeds, i, txs.length), transaction: tx });
-        signed.push({ tx, wire, signature: (await f.admitSigned(tx, payer, wire)).signature });
+        const { admission, signature } = await f.admitSigned(tx, payer, wire);
+        signed.push({ tx, wire, signature, message: admission.serializedMessage });
       }
-      for (const [i, { tx, wire, signature }] of signed.entries()) {
-        const last = i === signed.length - 1, refused = await refusal(tx, wire);
+      for (const [i, { tx, wire, signature, message }] of signed.entries()) {
+        const last = i === signed.length - 1, refused = await refusal(tx, wire, message);
         const [at, e] = (refused?.err as { InstructionError?: [number | bigint, { Custom?: number | bigint }] } | undefined)?.InstructionError ?? [];
         const custom = tx.instructions[Number(at ?? -1)]?.programAddress === mimirId && e?.Custom !== undefined ? Number(e.Custom) : undefined;
         if (refused && attempt === 0) { firstCustom = custom; continue attempts; }

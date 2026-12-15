@@ -670,6 +670,12 @@ export function computeUnitLimitOf(message: Uint8Array): number | null {
       && (d.length !== 5 || new DataView(d.buffer, d.byteOffset).getUint32(1, true) !== limit); }) ? null : limit;
 }
 
+/** The TxV1 config priority fee in lamports (mask bits 0-1, a u64), 0 without one. */
+export function priorityFeeOf(message: Uint8Array): bigint {
+  const m = getCompiledTransactionMessageDecoder().decode(message) as unknown as { configMask: number; configValues: { value: unknown }[] };
+  return (m.configMask & 3) === 3 ? m.configValues[0]!.value as bigint : 0n;
+}
+
 /** @internal The wallet admission of a signed step and its fee-payer signature: TxV1 is message-first, the signature slots trail the message. */
 export async function admitSigned(transaction: MimirBetaUnsignedTransaction, payer: string, signed: Uint8Array) {
   const m = getCompiledTransactionMessageDecoder().decode(transaction.serializedMessage) as { staticAccounts: readonly Address[]; header: { numSignerAccounts: number; numReadonlyNonSignerAccounts: number } };

@@ -1,7 +1,12 @@
 // Mode-7 send path: per-transaction fee, checks before each send, partial failures, program-bound retry classes, regroup on rebuild.
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { mock } from "node:test";
+import bs58 from "bs58";
 import { Keypair } from "@solana/web3.js";
+import { getCompiledTransactionMessageDecoder } from "@solana/transaction-messages";
+import { getTransactionDecoder } from "@solana/transactions";
+import { normaliseWallet } from "../src/wallet.js";
 import { v1RegistryAccount } from "./helpers/staticConnection.js";
 
 const HBYR = "hBYrGHXVCQsnduDERkVnViCXNYawpHCvN5y3GsMiMiR", OTHER = "11111111111111111111111111111112";
@@ -16,16 +21,16 @@ const tx = async (label: string, kids: number[], tag: number, fee: bigint, extra
 
 type Tx = Awaited<ReturnType<typeof tx>>;
 let plans: (() => Promise<Tx & { pre: Tx[]; childAgeSlots: number }>)[] = [];
-let sims: unknown[] = [], outcomes: string[] = [], regFee = 5_000, slot = 100n, debits: bigint[] = [], kit = false;
+let sims: unknown[] = [], outcomes: string[] = [], regFee = 5_000, slot = 100n, debits: bigint[] = [], kit = false, admit = false;
 const events: string[] = [], sent: string[] = [];
 const facadeUrl = new URL("../src/create/facade.ts", import.meta.url), facade = await import(facadeUrl.href);
-// With `kit`, the simulation goes through the real Kit RPC and its JSON decoder.
+// With `kit`, the simulation goes through the real Kit RPC and its JSON decoder; with `admit`, the wallet answer goes through the real admission.
 const real = facade.facadeRpc("http://rpc");
 globalThis.fetch = (async (_url: unknown, init: { body: string }) => { events.push("sim"); return new Response(JSON.stringify({ jsonrpc: "2.0", id: JSON.parse(init.body).id,
   result: { context: { slot: 100 }, value: { err: sims.shift() ?? null, logs: [], accounts: null } } }), { headers: { "content-type": "application/json" } }); }) as never;
 mock.module(facadeUrl.href, { namedExports: { ...facade,
   freshPriceTransaction: async () => { events.push("build"); return plans.shift()!(); },
-  admitSigned: async (t: Tx) => ({ signature: t.label }),
+  admitSigned: async (t: Tx, p: string, w: Uint8Array) => admit ? facade.admitSigned(t, p, w) : ({ admission: { serializedMessage: t.serializedMessage }, signature: t.label }),
   submit: async (_r: unknown, _w: unknown, _s: unknown, signature: string) => { events.push(`submit:${signature}`); sent.push(signature); return { outcome: outcomes.shift() ?? "confirmed", slot }; },
   facadeRpc: () => ({
     simulateTransaction: (...a: unknown[]) => kit ? real.simulateTransaction(...a) : ({ send: async () => { events.push("sim"); return { value: { err: sims.shift() ?? null, accounts: [{ lamports: 1_000_000_000n - (debits.shift() ?? 0n) }] } }; } }),
@@ -41,7 +46,7 @@ const wallet = { address: payer, sign: async (step: { index: number; of: number;
   return step.transaction.serializedTransaction;
 } };
 const mimir = new Mimir({ wallet, rpc: "http://rpc" });
-const reset = () => { events.length = 0; sent.length = 0; reviews.length = 0; sims = []; outcomes = []; regFee = 5_000; slot = 100n; debits = []; kit = false; };
+const reset = () => { events.length = 0; sent.length = 0; reviews.length = 0; sims = []; outcomes = []; regFee = 5_000; slot = 100n; debits = []; kit = false; admit = false; };
 const plan = (pre: [string, number[], bigint][], last: [number[], bigint], extra?: string) => async () =>
   Object.assign(await tx("last", last[0], 87, last[1], extra), { pre: await Promise.all(pre.map(([l, k, f]) => tx(l, k, 89, f))), childAgeSlots: 16 });
 const out: Record<string, unknown> = {};
@@ -115,6 +120,28 @@ reset(); kit = true; sims = [{ InstructionError: [0, { Custom: 46 }] }, { Instru
 plans = [plan([], [[1], 0n]), plan([], [[1], 0n])];
 const decoded = await mimir.sendWithFreshPrice("IDX", []).then(() => null, (e: { code: unknown; retry: string; message: string }) => e);
 assert.deepEqual([decoded?.code, decoded?.retry, decoded?.message, sent], [46, "never", "the signed transaction is refused again after a rebuild (InvalidSourceConfig); it was not sent", []]);
+
+// 11. A wallet that raises the TxV1 priority fee 14,000 -> 140,000 and appends its payer assertion (Solflare on mainnet, its real guard bytes):
+//     admitted, bounded by the fee it signed, sent; one lamport above that fee is still refused and nothing is sent.
+const solflareWire = Buffer.from(JSON.parse(readFileSync(new URL("./fixtures/solflareGuardOneSignerV1.json", import.meta.url), "utf8")).enrichedTxBase64, "base64");
+const payerGuard = Uint8Array.from((getCompiledTransactionMessageDecoder().decode(getTransactionDecoder().decode(solflareWire).messageBytes) as unknown as
+  { instructionPayloads: { instructionData: Uint8Array }[] }).instructionPayloads.at(-1)!.instructionData);
+const key = normaliseWallet(Keypair.fromSeed(new Uint8Array(32).fill(9))), wires: Uint8Array[] = [];
+const solflare = new Mimir({ rpc: "http://rpc", wallet: { address: payer, sign: async (step: { transaction: { instructions: readonly unknown[] } }) => {
+  wires.push(await key.sign(await compileMimirBetaTransactionV1({ feePayer: payer as never, recentBlockhash: "11111111111111111111111111111111", lastValidBlockHeight: 9n,
+    priorityFeeLamports: 140_000n, instructions: [...step.transaction.instructions as never[],
+      { programAddress: "L2TExMFKdjpN9kozasaurPirfHy9P8sbXoAN1qA3S95" as never, accounts: [{ address: payer as never, isSigner: true, isWritable: true }], data: payerGuard }] })));
+  return wires.at(-1)!;
+} } });
+reset(); admit = true; debits = [148_000n, 148_000n];  // 3,000 Mimir fee + 5,000 + the 140,000 the wallet signed
+plans = [plan([], [[1], 3_000n]), plan([], [[1], 3_000n])];
+const raised = await solflare.sendWithFreshPrice("IDX", []).catch((e: Error) => e.message);
+assert.deepEqual([raised, sent], [{ signature: bs58.encode(wires[0]!.subarray(-64)), slot: 100n }, [bs58.encode(wires[0]!.subarray(-64))]]);
+reset(); admit = true; debits = [148_001n, 148_001n];
+plans = [plan([], [[1], 3_000n]), plan([], [[1], 3_000n])];
+await assert.rejects(solflare.sendWithFreshPrice("IDX", []), (e: { code: string; message: string }) =>
+  e.code === "PLAN_STALE" && e.message === "the payer would pay 148001 lamports, above the 148000 planned; it was not sent");
+assert.deepEqual(sent, []);
 
 console.log(JSON.stringify(out, null, 1));
 console.log("sendPath PoC: done");
