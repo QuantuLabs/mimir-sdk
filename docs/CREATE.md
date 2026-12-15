@@ -16,7 +16,7 @@ The basics are in the [README](../README.md#create-a-feed). This page has the de
                                   └─ waits for "finalized" → { state: "ready", … }
 ```
 
-- Each step is built and simulated just before you approve it. The wallet may change the network fee only: any other change gives `REVIEW_CHANGED`, and nothing is sent.
+- Each step is built and simulated just before you approve it. The wallet may raise the network fee and add its own safety checks, such as Solflare's Lighthouse assertions: any other change gives `REVIEW_CHANGED`, and nothing is sent.
 - The COLA purchase is built by Jupiter (`GET /swap/v2/build`, public and rate-limited), then checked and simulated before you sign. `new Mimir({ buildSwap })` replaces the builder.
 
 ## Pools
@@ -33,7 +33,7 @@ Each pool is priced by a recipe:
 | `"default"` | The pool's current price. On PumpSwap and Raydium AMM v4, a one-pool feed uses the current point. Default everywhere else, Meteora DLMM included. |
 | `"current-point"` | The price at the pool's current point. |
 
-A default native recipe whose first price would not be fresh falls back to `"default"`, with a « reduced security » warning. A recipe you pass in `recipe` is used as given.
+A default native recipe whose first price would not be fresh falls back to `"default"`, with a « reduced security » warning; a source that is only busy is tried again instead. A recipe you pass in `recipe` is used as given.
 
 A feed is **market grade**, the grade lending and perps markets look for, when it has two or more pools or one pool priced by its history or current point. `require: "market-grade"` refuses anything less with `NO_POOL`.
 
@@ -93,7 +93,7 @@ Display name, image and categories are managed in the [Mimir App](https://app.mi
 | A ticker or a feed address | That feed |
 | A mint | Its one-pool feed, else its feed with several pools; in each case quoted in the index's quote first, then SOL |
 
-A one-pool component is copied into the index. A component with several pools is read through its own published price: it must be active, use no sampled pools, and be quoted in the index's quote or in SOL; otherwise `COMPOSITE_CHILD_MULTI_ROW` names it.
+A one-pool component is copied into the index, unless its pool is read as a sampled interval: that history would start empty in a new index, and `UNPRICEABLE` names it. A component with several pools is read through its own published price: it must be active, use no sampled pools, and be quoted in the index's quote or in SOL; otherwise `COMPOSITE_CHILD_MULTI_ROW` names it.
 
 | `createIndex` option | Meaning |
 |---|---|
@@ -106,7 +106,7 @@ Every component needs a fresh price when the index is created; otherwise the cre
 
 ### Large indexes
 
-A transaction holds at most 64 accounts and 4,096 bytes.
+A transaction holds at most 64 accounts, 64 instructions, 4,096 bytes and 1,400,000 compute units.
 
 - When creating the index and its first price do not fit one transaction, the first price gets its own step and approval (`dryRun` shows it in `accounts.mode`: `"single"` or `"split"`). An index with a several-pool component is always created this way.
 - Several-pool components that do not fit the index's transaction are refreshed first, in `child-price` steps. The index price must then land within 64 slots, about 25 seconds, of theirs; a slower approval is asked again.
@@ -172,7 +172,7 @@ while (r.state === "sign") r = await post({ mint, skipSend: true, payer: mimir.a
 ```
 
 - Each step is JSON: no secret, no RPC URL.
-- The server checks the signed transaction against the step before sending it: any change beyond the network fee gives `REVIEW_CHANGED`.
+- The server checks the signed transaction against the step before sending it: any change beyond the network fee and the wallet's safety checks gives `REVIEW_CHANGED`.
 - A step calls only the creation programs: Mimir, compute budget, System, SPL Token, Token-2022, associated token, Jupiter and Memo.
 - One call can wait up to 120 s for `finalized`: give the endpoint a longer timeout, and one call at a time per payer.
 
