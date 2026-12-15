@@ -103,7 +103,7 @@ export const s = {
   rejectFund: false,
   rejectSecond: false,
   rateMove: false,
-  signedMode: "" as "" | "fee" | "evil",
+  signedMode: "" as "" | "fee" | "evil" | "guard",
   puts: [] as { fund?: string; after: number }[],
   fundCalls: 0,
   fundBase: 0,
@@ -200,7 +200,7 @@ export const wallet = { address: () => OWNER, prompts: true, sign: async () => n
     if (s.dieFund) { s.died = { ...rec, fund: { ...rec.fund }, after: [...rec.after] }; throw new LegacyFailure("sign", true, new Error("page died")); }
     if (s.rejectFund || (s.rejectSecond && s.fundCalls === s.fundBase + 2)) throw new LegacyFailure("sign", true, new MimirError("WALLET_REJECTED", "declined", "now"));
     if (s.rateMove && s.fundCalls === s.fundBase + 2) assert.equal(rec.colaCap, "8400000", "the raised cap is written before the top-up prompt");
-    const { Transaction, ComputeBudgetProgram } = await import("@solana/web3.js");
+    const { Transaction, ComputeBudgetProgram, TransactionInstruction, PublicKey } = await import("@solana/web3.js");
     const t = Transaction.from(wire), ix = t.instructions[0]!, n = ix.data.readBigUInt64LE(4);
     const mode = s.fundScript.shift();
     if (mode === "throw") throw new LegacyFailure("sign", true, new Error("Transaction simulation failed: Blockhash not found"));
@@ -216,8 +216,12 @@ export const wallet = { address: () => OWNER, prompts: true, sign: async () => n
     }
     s.chain.get(OWNER)!.lamports -= n + 5_000n;
     const to = ix.keys[1]!.pubkey.toBase58(), a = s.chain.get(to) ?? { lamports: 0n, owner: SYSTEM, data: new Uint8Array() }; a.lamports += n; s.chain.set(to, a);
+    // "guard": Solflare's legacy enrichment on mainnet, ComputeBudget x2 and the payer assertion of tests/fixtures/solflareGuardOneSignerV1.json.
+    const guard = s.signedMode === "guard" ? [new TransactionInstruction({ programId: new PublicKey("L2TExMFKdjpN9kozasaurPirfHy9P8sbXoAN1qA3S95"),
+      keys: [{ pubkey: OWNER_KEY.publicKey, isSigner: false, isWritable: false }], data: Buffer.from("06050300c6698523000000000403000001000000000000000000", "hex") })] : [];
     return s.signedMode ? { signed: (() => { const re = new Transaction({ feePayer: OWNER_KEY.publicKey, blockhash: bs58.encode(new Uint8Array(32).fill(9)), lastValidBlockHeight: 1 })
-      .add(ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 1 }), ix); re.sign(OWNER_KEY); return re.serialize(); })() } : { signature: bs58.encode(new Uint8Array(64).fill(s.fundCalls)) };
+      .add(...(guard.length ? [ComputeBudgetProgram.setComputeUnitLimit({ units: 600 })] : []), ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 1 }), ix, ...guard);
+      re.sign(OWNER_KEY); return re.serialize(); })() } : { signature: bs58.encode(new Uint8Array(64).fill(s.fundCalls)) };
   } };
 
 /** Today's run, step by step as the facade runs it: prepared → sign (the guard) → signed simulation → signed → send → finalized; the plan is decided from chain state. */

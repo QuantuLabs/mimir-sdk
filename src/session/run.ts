@@ -6,6 +6,7 @@ import { MimirError, planAgainWhileBusy } from "../easy/error.js";
 import type { SessionArgs } from "../mimir.js";
 import { base64, fromBase64 } from "../beta/bytes.js";
 import { compileMimirBetaTransactionV1, partiallySignMimirBetaTransactionV1 } from "../beta/transactionV1.js";
+import { LIGHTHOUSE_ASSERTION_PROGRAM } from "../beta/callerPrefixIsolation.js";
 import type { MimirBetaUnsignedTransaction } from "../beta/review.js";
 import type { MimirBetaInstruction } from "../beta/types.js";
 import { decodeV1ClassicFeed, decodeV1CompositeFeed } from "../v1/decoders.js";
@@ -439,7 +440,7 @@ async function fundOnce(host: SessionHost, rpc: Rpc, rec: SessionRecord, lamport
     const changed = async () => { await settle(); return new MimirError("REVIEW_CHANGED", "the wallet changed the fund transaction; the SDK did not send it", "never"); };
     let signed: InstanceType<typeof Transaction>;
     try { signed = Transaction.from(out.signed); } catch { throw await changed(); }
-    const moves = signed.instructions.filter((i) => !i.programId.equals(ComputeBudgetProgram.programId)), m = moves[0];
+    const moves = signed.instructions.filter((i) => !i.programId.equals(ComputeBudgetProgram.programId) && i.programId.toBase58() !== LIGHTHOUSE_ASSERTION_PROGRAM), m = moves[0];
     const exact = moves.length === 1 && m!.programId.equals(SystemProgram.programId) && m!.data.length === 12 && m!.data.readUInt32LE(0) === 2 && m!.data.readBigUInt64LE(4) === lamports
       && m!.keys.length === 2 && m!.keys[0]!.pubkey.toBase58() === rec.owner && m!.keys[1]!.pubkey.toBase58() === rec.address && signed.feePayer?.toBase58() === rec.owner;
     if (!exact || !signed.signature) throw await changed();

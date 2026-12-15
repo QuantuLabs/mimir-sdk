@@ -139,6 +139,8 @@ s.height += 400n; await resumeSessions(host());
 reset(); s.signedMode = "fee";
 assert.equal((await startSession(host(), "feed", { mint: "M" })).state, "ready", "a fee-only rewrite is accepted");
 assert.ok((await store.get(await sessionOf()))?.fund.signature, "the returned signature is stored");
+reset(); s.signedMode = "guard";
+assert.equal((await startSession(host(), "feed", { mint: "M" })).state, "ready", "Solflare's ComputeBudget x2 and payer assertion are not moves");
 reset(); s.signedMode = "evil";
 await assert.rejects(startSession(host(), "feed", { mint: "M" }), (e: MimirError) => e.code === "REVIEW_CHANGED");
 s.signedMode = "";
