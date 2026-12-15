@@ -8,7 +8,8 @@ import * as V1Create from '../../src/create/v1-create.js';
 const payer = '6Ba7yenKXHuauCn451XN8UotWgKtZyvxPMFwcPZza2Kz', other = 'So11111111111111111111111111111111111111112';
 const built = { plan: { feedId: payer, feed: payer }, next: {} };
 const eligible = async () => [{ pool: other, family: 'raydium-clmm', creation: { adapterType: 1, adapterVersion: 0 } }];
-mock.module(new URL('../../src/create/discovery.ts', import.meta.url).href, { namedExports: { ...Discovery, resolveEligiblePools: eligible, resolveEligiblePoolsSplit: eligible } });
+let split: (...args: never[]) => Promise<unknown[]> = eligible;
+mock.module(new URL('../../src/create/discovery.ts', import.meta.url).href, { namedExports: { ...Discovery, resolveEligiblePools: eligible, resolveEligiblePoolsSplit: (...args: never[]) => split(...args) } });
 mock.module(new URL('../../src/create/v1-create.ts', import.meta.url).href, { namedExports: { ...V1Create, prepareV1SimpleFeed: async () => built, observeV1Operation: async () => undefined } });
 const Review = await import('../../src/beta/review.js');
 mock.module(new URL('../../src/beta/review.ts', import.meta.url).href, { namedExports: { ...Review, createMimirBetaStageReceipt: () => ({}) } });
@@ -145,3 +146,27 @@ const mintCase = (baseMint: string, accounts: (unknown | null)[]) => {
 const wallet = { ...account(new Uint8Array(0)), owner: '11111111111111111111111111111111' }, mintOnly = { ...account(new Uint8Array(82)), owner: 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA' };
 assert.deepEqual([await mintCase('not-a-mint', []), await mintCase(payer, [wallet, mintOnly]), await mintCase(other, [mintOnly, mintOnly])], ['INVALID_INPUT', 'NOT_FOUND', 'NOT_FOUND']);
 console.log('create facade mint typed before pools: ok');
+
+// Listed pools that discovery refuses are named with venue and reason; INVALID_INPUT while one is eligible, NO_POOL when none is.
+{
+  const listed = ['CNTPTpytHK9txrsPCvaEnc3PoN9ZVWDDcSnFSZZonMue', 'FeRhUAxoURTqJDC5XhW7dHmRr38skVyXMGcuptLBWNaD', 'FnzKY6x7entQ1eR3D225dQyT7ybfka4PskBMQhb8L3CC'];
+  let kept: unknown[] = [];
+  split = async (_r: never, _b: never, _q: never, _pools: never, refused: unknown[]) => {
+    refused.push({ eligibility: 'ineligible', family: 'orca-whirlpool', pool: listed[0], exclusionCode: 'TOKEN_PROGRAM_PAIR_UNSUPPORTED' },
+      { eligibility: 'ineligible', family: 'meteora-damm-v2', pool: listed[1], exclusionCode: 'POOL_INELIGIBLE', exclusionReason: { kind: 'TOKEN_2022_FAMILY_UNSUPPORTED', family: 'meteora-damm-v2' } });
+    return kept;
+  };
+  globalThis.fetch = (async (_u: unknown, init: { body: string }) => JSON.parse(init.body).method === 'getMultipleAccounts' ? mintRead(init.body)
+    : Response.json({ jsonrpc: '2.0', id: JSON.parse(init.body).id, result: { context: { slot: 1 }, value: null } })) as never;
+  const refusal = (n: number) => `${n} of the 3 listed pools can price ${other}/USDC. Remove CNTP…nMue (Orca Whirlpool): This pool's token settings aren't supported for pricing; `
+    + `FeRh…WNaD (Meteora DAMM v2): Meteora DAMM v2 does not support Token-2022 pricing${n ? '' : '; FnzK…L3CC: not a pool of a supported venue for this pair'}`;
+  const listedPlan = () => prepareFeed({ payer, ticker: 'ABC', baseMint: other, quote: 'USDC', pools: listed, rpc: 'http://127.0.0.1:1' }).catch((e) => e);
+  kept = [{ pool: listed[2], family: 'pumpswap', creation: { adapterType: 6, adapterVersion: 0 } }];
+  const some = await listedPlan();
+  assert.deepEqual([some.code, some.retry, some.message, some.hint], ['INVALID_INPUT', 'never', refusal(1), `Fix this input: ${refusal(1)}.`]);
+  kept = [];
+  const none = await listedPlan();
+  assert.deepEqual([none.code, none.message], ['NO_POOL', refusal(0)]);
+  globalThis.fetch = fetched; split = eligible;
+}
+console.log('create facade refused pools named: ok');

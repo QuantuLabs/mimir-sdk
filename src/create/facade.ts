@@ -10,12 +10,12 @@ import { getCompiledTransactionMessageDecoder } from '@solana/transaction-messag
 import { MimirError, DEFAULT_RPC, decodePrice, type MimirErrorCode, type Price } from '../easy/price.js';
 import { refreshInstructions } from '../easy/refresh.js';
 import { base64, fromBase64 } from '../beta/bytes.js';
-import { MimirBetaCollateralRequiredError, MimirBetaError } from '../beta/errors.js';
+import { explainMimirBetaTokenRefusal, MimirBetaCollateralRequiredError, MimirBetaError } from '../beta/errors.js';
 import { compileMimirBetaTransactionV1, admitMimirBetaWalletSignedTransactionV1, partiallySignMimirBetaTransactionV1 } from '../beta/transactionV1.js';
 import { createMimirBetaStageReceipt, type MimirBetaExpectedWrite, type MimirBetaPreparedStep, type MimirBetaUnsignedTransaction } from '../beta/review.js';
 import { buildMimirBetaComputeUnitLimitInstruction } from '../beta/liveAbi.js';
 import { isMimirClassicIntervalRecipe, type MimirClassicRowRecipe } from '../beta/live.js';
-import type { MimirBetaEligiblePool } from '../beta/discovery.js';
+import type { MimirBetaEligiblePool, MimirBetaIneligiblePool } from '../beta/discovery.js';
 import { deriveMimirV1ClassicFeedId, findMimirV1AdminConfigPda, findMimirV1AssociatedTokenAddress, findMimirV1ClassicFeedPda, findMimirV1RegistryPda, findMimirV1SourceConfigAddress, findMimirV1TickerClaimPda, mimirV1CompositeRefreshFeeCap, mimirV1PointChild, planMimirV1ChildFirstRefresh } from '../v1/build.js';
 import { mimirV1RefreshComputeUnitLimit } from '../v1/cost.js';
 import { mimirV1SnapshotChildren } from '../v1/composite.js';
@@ -29,7 +29,7 @@ import { confirmSignature, statusOf } from './confirm-signature.js';
 import { admittedRecipes, marketEligible, selectedRecipes } from './recipes.js';
 import type { RecommendRequire } from './recommend.js';
 import { CompositeExistsError, exactSol, InsufficientSolError, ReviewIntentChangedError, UnpriceableFeedError } from './errors.js';
-import { readRentExemptLamports, SOL_QUOTE_MINT, tightComputeUnitLimit, USDC_QUOTE_MINT, venueLabel } from './helpers.js';
+import { readRentExemptLamports, shortAddress, SOL_QUOTE_MINT, tightComputeUnitLimit, USDC_QUOTE_MINT, venueLabel } from './helpers.js';
 import { resolveEligiblePoolsSplit } from './discovery.js';
 import { poolCandidates } from './candidates.js';
 export { transferFeedInstructions } from '../session/transfer.js';
@@ -178,6 +178,13 @@ const rowVectorsOf = (rpcUrl: string): V1CreationDependencies['rowVectors'] => a
   return mimirV1RowVectors(new Connection(rpcUrl, 'confirmed'), rows, memberships, opts);
 };
 
+const EXCLUDED: Record<string, string> = { ACCOUNT_MALFORMED: 'not a pool account Mimir can read', WRONG_OWNER: 'not owned by its venue program', NOT_ACTIVE: 'not active yet',
+  MINT_MISMATCH: 'trades another pair', ZERO_LIQUIDITY: 'no liquidity', DUPLICATE: 'listed twice', CONFIDENCE_EXCEEDS_POLICY: 'bin step above the confidence limit',
+  POOL_INELIGIBLE: "fails Mimir's pool checks for this pair" };
+/** A listed pool discovery refused: short address, venue and reason in words (the app's wording for token refusals). */
+const refusedPool = (pool: string, r?: MimirBetaIneligiblePool) => !r ? `${shortAddress(pool)}: not a pool of a supported venue for this pair`
+  : `${shortAddress(pool)} (${venueLabel(r.family)}): ${explainMimirBetaTokenRefusal(r.exclusionCode, r.exclusionReason)?.replace(/\.?\s*Choose [^.]*\.$/, '') ?? EXCLUDED[r.exclusionCode] ?? r.exclusionCode}`;
+
 /** The RPC alone, no pool discovery: the own-unpriced resume and its first price need nothing else. */
 const lightContext = (args: FeedArgs) => { const rpcUrl = rpcOf(args) ?? DEFAULT_RPC; return { rpc: monotonic(createSolanaRpc(rpcUrl)), rpcUrl }; };
 async function context(args: FeedArgs): Promise<Context> {
@@ -187,9 +194,14 @@ async function context(args: FeedArgs): Promise<Context> {
   const wanted = (args.pools ?? (await poolCandidates(args.baseMint, args.quote, args.discovery === 'rpc' ? { rpc: rpcUrl } : { ...(endpoints.get(args)?.api ?? args.api ? { api: endpoints.get(args)?.api ?? args.api! } : {}) }).catch((e) => {
     throw rpcOf(args) && e instanceof MimirError && e.hint.includes('new Mimir({ rpc })') ? new MimirError(e.code, e.message, e.retry, { cause: e, hint: "Retry in a few seconds, or discover pools on your rpc: discovery: 'rpc'." }) : e; })).map((c) => c.pool)) as Address[];
   if (!wanted.length) fail('NO_POOL', `no eligible pool for ${args.baseMint}/${args.quote}`);
-  const eligible = await fresh(() => resolveEligiblePoolsSplit(rpc as never, args.baseMint as Address, quoteMint, wanted), 10);
+  let refused: MimirBetaIneligiblePool[] = [];
+  const eligible = await fresh(() => resolveEligiblePoolsSplit(rpc as never, args.baseMint as Address, quoteMint, wanted, refused = []), 10);
   const pools = args.pools ? eligible : eligible.slice(0, 1);
-  if (!pools.length || (args.pools && pools.length !== args.pools.length)) fail('NO_POOL', `no eligible pool for ${args.baseMint}/${args.quote}${args.pools ? ` among ${args.pools.join(', ')}` : ''}`);
+  if (args.pools && pools.length !== args.pools.length) {
+    const kept = new Set(pools.map((p) => p.pool)), named = wanted.filter((p) => !kept.has(p)).map((p) => refusedPool(p, refused.find((r) => r.pool === p)));
+    fail(pools.length ? 'INVALID_INPUT' : 'NO_POOL', `${pools.length} of the ${wanted.length} listed pools can price ${args.baseMint}/${args.quote}. Remove ${named.join('; ')}`);
+  }
+  if (!pools.length) fail('NO_POOL', `no eligible pool for ${args.baseMint}/${args.quote}`);
   const chosen = selectedRecipes(pools, args.recipe);
   if (chosen.length !== pools.length) fail('INVALID_INPUT', 'Provide one recipe for all pools or one recipe per pool.');
   const bad = chosen.find((r) => INTERVAL.includes(r));

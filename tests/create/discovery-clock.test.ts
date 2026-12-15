@@ -82,4 +82,10 @@ for (const bad of [(n: number) => n >= 1 ? 1 : 0, (n: number) => n >= 2 ? -1 : 0
   const split = await resolveEligiblePoolsSplit(bad as never, fixtureAddress(180), fixtureAddress(220), [pool]).catch((e) => e);
   assert.ok(split instanceof MimirError && split.code === 'RPC' && split.retry === 'later', 'malformed Clock surfaces, never an empty list');
 }
+// A listed pool of another pair is excluded and collected with its exclusion code.
+{
+  const refused: { pool: string; exclusionCode: string }[] = [];
+  assert.deepEqual(await resolveEligiblePoolsSplit(rpc(() => 0) as never, fixtureAddress(180), fixtureAddress(221), [pool], refused as never), []);
+  assert.deepEqual(refused.map((r) => [r.pool, r.exclusionCode]), [[pool, 'POOL_INELIGIBLE']]);
+}
 console.log('discovery-clock: OK');

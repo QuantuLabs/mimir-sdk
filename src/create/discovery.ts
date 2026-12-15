@@ -1,5 +1,5 @@
 import type { Address } from '@solana/kit';
-import { createInjectedPoolDiscovery, type MimirBetaEligiblePool } from '../beta/discovery.js';
+import { createInjectedPoolDiscovery, type MimirBetaEligiblePool, type MimirBetaIneligiblePool } from '../beta/discovery.js';
 import { mimirBetaCapturePoolCoreLayout, mimirBetaCaptureScanDescriptors } from '../beta/capture.js';
 import { decodeMimirBetaCaptureRpcAccount, readMimirBetaAccountCohort, type MimirBetaFinalizedRpc } from '../beta/rpc.js';
 import { isMimirBetaCohortNotConverged } from '../chunkedAccounts.js';
@@ -25,7 +25,8 @@ const skew = <T>(p: Promise<T>) => p.catch((e) => {
 });
 
 /** The SDK's own eligibility (captured layouts, read plans, evidence) over the given pool addresses, read from `rpc`. */
-export async function resolveEligiblePools(rpc: Rpc, baseMint: Address, quoteMint: Address, pools: readonly Address[]): Promise<MimirBetaEligiblePool[]> {
+/** The listed pools that can price `baseMint`/`quoteMint`, in list order; `refused` collects the listed pools discovery excludes, with their reason. */
+export async function resolveEligiblePools(rpc: Rpc, baseMint: Address, quoteMint: Address, pools: readonly Address[], refused?: MimirBetaIneligiblePool[]): Promise<MimirBetaEligiblePool[]> {
   const descriptors = mimirBetaCaptureScanDescriptors('mainnet-beta');
   const families = [...new Set(descriptors.map((d) => d.family))];
   const scanned = (await skew(accounts(rpc, pools))).accounts;
@@ -48,13 +49,14 @@ export async function resolveEligiblePools(rpc: Rpc, baseMint: Address, quoteMin
     } });
   const result = await discovery.searchSpotPools({ baseMint, quoteMint, query: '', maxPools: 5 });
   const eligible = result.pools.filter((p): p is MimirBetaEligiblePool => p.eligibility === 'eligible');
+  refused?.push(...result.pools.filter((p): p is MimirBetaIneligiblePool => p.eligibility === 'ineligible' && pools.includes(p.pool)));
   return pools.flatMap((x) => eligible.filter((p) => p.pool === x));
 }
 
 /** `resolveEligiblePools` in chunks of 4; a refused chunk (one missing account) splits in halves down to single pools, so one bad pool never hides the others. */
-export async function resolveEligiblePoolsSplit(rpc: Rpc, baseMint: Address, quoteMint: Address, pools: readonly Address[]): Promise<MimirBetaEligiblePool[]> {
+export async function resolveEligiblePoolsSplit(rpc: Rpc, baseMint: Address, quoteMint: Address, pools: readonly Address[], refused?: MimirBetaIneligiblePool[]): Promise<MimirBetaEligiblePool[]> {
   const run = async (chunk: readonly Address[]): Promise<MimirBetaEligiblePool[]> => {
-    try { return await resolveEligiblePools(rpc, baseMint, quoteMint, chunk); } catch (e) {
+    try { return await resolveEligiblePools(rpc, baseMint, quoteMint, chunk, refused); } catch (e) {
       if (e instanceof MimirError) throw e;
       if (chunk.length === 1) { if (/Minimum context slot|context regressed|RPC_CONTEXT_MISMATCH|fetch failed|HTTP error|Too many requests|ECONN|ETIMEDOUT/i.test(String((e as Error)?.message))) throw e; return []; }
       const half = chunk.length >> 1;
