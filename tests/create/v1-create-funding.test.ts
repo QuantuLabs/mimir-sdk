@@ -799,7 +799,8 @@ test('a component refresh the program refuses, read through the Kit decoder (eac
   const { feeds, sim, plan } = await indexCase(t, 'codes');
   // The first component's own refresh is its transaction's last instruction and fails with `custom`; the index's own simulation gives no account.
   let custom = 0;
-  sim.answer = (at, wire) => at === feeds[0] ? { err: { InstructionError: [getCompiledTransactionMessageDecoder().decode(Buffer.from(wire, 'base64')).instructionHeaders.length - 1, { Custom: custom }] } }
+  const last = (wire: string) => (getCompiledTransactionMessageDecoder().decode(Buffer.from(wire, 'base64')) as unknown as { instructionHeaders: unknown[] }).instructionHeaders.length - 1;
+  sim.answer = (at, wire) => at === feeds[0] ? { err: { InstructionError: [last(wire), { Custom: custom }] } }
     : at && !feeds.includes(at) ? { accounts: [null] } : undefined;
   const got = [];
   for (const code of [15, 35, 46, 93, 10]) {

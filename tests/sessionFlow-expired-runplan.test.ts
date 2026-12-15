@@ -15,7 +15,7 @@ const SOL_FEED = "F5fXuWuVFwBF3eBVtFkxXS5PMY651uVQ1bL4W4mse5Qj", FRESH_AT = 460_
 const solFeed = (JSON.parse(readFileSync("tests/fixtures/hbyr/accounts.json", "utf8")) as { accounts: Record<string, { data: string }> }).accounts[SOL_FEED]!.data;
 globalThis.WebSocket = class { onopen = null; onmessage = null; onerror = null; onclose = null; send() {} close() {} } as never;
 
-type Step = { message: Uint8Array; tx: Parameters<typeof apply>[1]; kind: string };
+type Step = { message: Uint8Array; tx: Exclude<Parameters<typeof apply>[1], number>; kind: string };
 const mine: Step[] = [], landed = new Set<string>(), dropped: string[] = [];
 let drop: string | undefined, nonce = 0;
 const stepOf = (wire: Uint8Array) => mine.find((m) => m.message.every((b, i) => wire[i] === b))!;
