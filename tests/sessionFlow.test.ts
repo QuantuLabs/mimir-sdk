@@ -1043,6 +1043,14 @@ await check("R4-06: a sign-only funding wire is sent with preflight", async () =
 });
 const reduced = "reduced security: native fallback to spot";
 const sessionApproval = { maxRefreshFeeLamports: 0n, reducedSecurity: false };
+/** A session preview, of a feed or of an index, fills `sessionApproval.selection` as it is (types only). */
+const approvedFromPreview = async (m: Mimir) => {
+  const feed = await m.createFeed({ mint: "M", via: "session", dryRun: true }), index = await m.createIndex({ ticker: "PAIR", components: { WIF: 1 }, via: "session", dryRun: true });
+  const terms = (p: { maxRefreshFeeLamports?: bigint; tariffColaRaw: bigint }) => ({ maxRefreshFeeLamports: p.maxRefreshFeeLamports ?? 0n, reducedSecurity: false, tariffColaRaw: p.tariffColaRaw });
+  await m.createFeed({ mint: "M", via: "session", sessionApproval: { ...terms(feed), selection: feed } });
+  await m.createIndex({ ticker: "PAIR", components: { WIF: 1 }, via: "session", sessionApproval: { ...terms(index), selection: index } });
+};
+void approvedFromPreview;
 await check("session preview terms are checked before the first payment", async () => {
   await isolate(); reset(); const before = s.fundCalls;
   for (const price of [{ cap: 7n, step: 7n, warnings: [] }, { cap: 0n, step: 0n, warnings: [reduced] }])
@@ -1161,6 +1169,40 @@ assert.equal(failed, 0, `${failed} R2 checks failed`);
   }
   reset(); planned.length = 0;
   assert.equal((await startSession(selecting({ recipe: ["default"] }, ["reduced security: WIF of Orca cannot publish a Fresh native first price; spot instead"]) as never, "feed", { mint: "M" })).state, "ready");
+  // The session acts on the selection its preview showed, passed back with its terms: a run whose checked plan selects another stops before the
+  // deposit; one whose checked plan selects what was shown passes, whatever its first plan selected; after the deposit, another selection refunds.
+  const spotWords = "reduced security: WIF of Orca cannot publish a Fresh native first price; spot instead";
+  /** Plans selecting each of `choices` in turn (the last one after), unchecked before the session address can pay its simulation. */
+  const choosing = (choices: readonly (readonly [string, string, boolean?])[], kind: "feed" | "index" = "feed") => { let at = 0; return { ...base, plan: async (rec: { address: string }, extra: { simulation?: Sim }) => {
+    const [pool, recipe, spot] = choices[Math.min(at++, choices.length - 1)]!, plan = await base.plan(rec);
+    const chosen = { ...plan, ...kind === "feed" ? { args: { pools: [pool], recipe: [recipe] } } : { components: [{ feed: pool }] }, warnings: [...plan.warnings, ...spot ? [spotWords] : []] };
+    return extra.simulation || s.chain.has(rec.address) ? chosen : { ...chosen, unchecked: "WIF: its payer has no SOL to simulate it" };
+  } }; };
+  const approved = (selection: unknown, reducedSecurity = false) => ({ mint: "M", sessionApproval: { maxRefreshFeeLamports: 7n, reducedSecurity, tariffColaRaw: TARIFF, selection } });
+  const A = ["A", "native-bounded"] as const, B = ["B", "native-bounded"] as const;
+  reset(); funds = s.fundCalls;
+  const previewA = await previewSession(choosing([A, A]) as never, "feed", { mint: "M" });
+  await assert.rejects(startSession(choosing([B, B]) as never, "feed", approved(previewA) as never),
+    (e: MimirError) => e.code === "REVIEW_CHANGED" && e.message.includes("the plan selects pools B instead of A; nothing was funded"));
+  assert.deepEqual([s.fundCalls - funds, s.landed], [0, []]);
+  reset();
+  const previewB = await previewSession(choosing([A, B]) as never, "feed", { mint: "M" });
+  assert.equal((await startSession(choosing([A, B]) as never, "feed", approved(previewB) as never)).state, "ready");
+  reset(); funds = s.fundCalls;
+  const moved = await startSession(choosing([A, A, B]) as never, "feed", approved(previewA) as never).catch((x) => x);
+  assert.deepEqual([moved.code, moved.cause?.code, s.fundCalls - funds, s.landed], ["SESSION_REFUNDED", "REVIEW_CHANGED", 1, ["return"]]);
+  // The shown recipe's own fallback to spot passes once approved; a shown spot selection does not turn into another recipe.
+  reset();
+  assert.equal((await startSession(choosing([A, A, ["A", "default", true]]) as never, "feed", approved(previewA, true) as never)).state, "ready");
+  reset();
+  const previewSpot = await previewSession(choosing([["A", "default", true]]) as never, "feed", { mint: "M" });
+  await assert.rejects(startSession(choosing([A]) as never, "feed", approved(previewSpot, true) as never),
+    (e: MimirError) => e.code === "REVIEW_CHANGED" && e.message.includes("the plan selects recipes native-bounded instead of default"));
+  // An index's components are its selection.
+  reset();
+  const previewIndex = await previewSession(choosing([A], "index") as never, "index", { mint: "M" });
+  await assert.rejects(startSession(choosing([B], "index") as never, "index", approved(previewIndex) as never),
+    (e: MimirError) => e.code === "REVIEW_CHANGED" && e.message.includes("the plan selects components B instead of A"));
   for (const r of await store.list()) await store.delete(r.address);
 }
 // A step signed by the session, then refused PLAN_STALE (retry now) by the facade's signed simulation, was never sent: it is rebuilt

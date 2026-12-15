@@ -4,8 +4,10 @@ import { MimirError } from "../easy/error.js";
 export type SessionRecord = {
   v: 1; address: string; key: CryptoKeyPair; owner: string; kind: "feed" | "index"; args: Record<string, unknown>;
   colaCap: string; firstTransfer: string; rate?: { lamports: string; raw: string };
-  /** First-price and tariff terms fixed before funding. Older sessions authorize zero fee, zero tariff, and no downgrade. */
-  sessionApproval?: { maxRefreshFeeLamports: string; reducedSecurity: boolean; tariffColaRaw?: string };
+  /** First-price and tariff terms fixed before funding. Older sessions authorize zero fee, zero tariff, and no downgrade. `selection`: what the
+   *  session was shown, an index's components or each pool with its recipe; every plan that creates selects it. */
+  sessionApproval?: { maxRefreshFeeLamports: string; reducedSecurity: boolean; tariffColaRaw?: string;
+    selection?: { pools?: string[]; recipe?: string[]; components?: string[] } };
   /** `want`: the balance that proves the attempt landed. `ours`: the signed wire uses the requested blockhash. `settled`: its own signature finalized, or it is proven unable to land. `reached`: the balance reached `want` during the run, usable money but no settlement. `superseded`: a new session took over this creation; this record is only swept. */
   fund: { signature?: string; lastValidBlockHeight: string; deadlineHeight?: string; open?: boolean; openedAt?: number; want?: string; ours?: boolean; settled?: boolean; reached?: boolean; superseded?: boolean }; funded?: string;
   feed?: string; ticker?: string; done?: true; createdAt?: number;

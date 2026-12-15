@@ -237,6 +237,7 @@ function reviewedPlan(rec: SessionRecord, plan: Plan, step?: Facade.StepToSign) 
   const tariffLimit = big(terms?.tariffColaRaw), tariff = plan.tariffColaRaw;
   if (typeof tariff !== "bigint" || tariff < 0n || tariff > tariffLimit) reviewChanged(`Ticker tariff is unknown or exceeds the approved ${tariffLimit} COLA raw`);
   if (reducedSecurity(plan) && !terms?.reducedSecurity) reviewChanged("The session did not approve reduced security");
+  sameSelection(rec, plan);
   if (step && (step.review.maxRefreshFeeLamports !== undefined || step.review.firstPrice ||
     (cap !== undefined && (step.kind === "first-price" || step.kind === "create+price")))) check(step.review.maxRefreshFeeLamports);
   return plan;
@@ -244,7 +245,10 @@ function reviewedPlan(rec: SessionRecord, plan: Plan, step?: Facade.StepToSign) 
 
 /** Steps 1–2: a fresh session, sized, written, funded by the user's one legacy transfer. Then the rest of the run. */
 export async function startSession(host: SessionHost, kind: "feed" | "index", { sessionApproval, ...args }: Record<string, unknown> & Pick<SessionArgs, "sessionApproval">): Promise<Created & { returnedLamports: bigint }> {
-  const reviewed = sessionApproval === undefined ? undefined : approval(sessionApproval?.maxRefreshFeeLamports, sessionApproval?.reducedSecurity, sessionApproval?.tariffColaRaw);
+  const shown = sessionApproval?.selection;
+  if (shown !== undefined && (typeof shown !== "object" || shown === null)) reviewChanged("Invalid session approval");
+  const reviewed = sessionApproval === undefined ? undefined : { ...approval(sessionApproval?.maxRefreshFeeLamports, sessionApproval?.reducedSecurity, sessionApproval?.tariffColaRaw),
+    ...shown ? { selection: selectionOf(shown) } : {} };
   const subtle = globalThis.crypto?.subtle;
   if (!subtle) unavailable("no WebCrypto");
   const wallet = host.wallet?.legacy ? host.wallet : unavailable("the wallet cannot sign a legacy transaction");
@@ -292,9 +296,9 @@ async function startLocked(host: SessionHost, kind: "feed" | "index", args: Reco
   const out = await host.store.lock(address, async () => {
     const rpc = rpcOf(host);
     const d = await checkedDeposit(host, rpc, rec, owner);
-    if (d.first) sameSelection(d.first, d.plan);
     const initial = approval(d.plan.maxRefreshFeeLamports ?? 0n, reducedSecurity(d.plan), d.plan.tariffColaRaw);
-    rec.sessionApproval = reviewed ? { ...reviewed, tariffColaRaw: reviewed.tariffColaRaw ?? initial.tariffColaRaw } : initial;
+    rec.sessionApproval = { ...reviewed ? { ...reviewed, tariffColaRaw: reviewed.tariffColaRaw ?? initial.tariffColaRaw } : initial,
+      selection: reviewed?.selection ?? selectionOf(d.first ?? d.plan) };
     reviewedPlan(rec, d.plan);
     rec.colaCap = String(d.colaCap); rec.firstTransfer = String(d.terms.firstTransfer);
     if (d.rate) rec.rate = d.rate;
@@ -329,13 +333,28 @@ async function checkedDeposit(host: Pick<SessionHost, "plan" | "buildSwap">, rpc
   const d = await sizeDeposit(host, rpc, rec);
   return d.plan.unchecked && owner ? { ...await sizeDeposit(host, rpc, rec, { simulation: { payer: owner, lamports: d.lamports } }), first: d.plan } : { ...d, first: undefined };
 }
-/** The checked plan funds the pools and recipes planned before it; a fallback to spot is approved apart (`reducedSecurity`). */
-function sameSelection(before: Plan, after: Plan) {
-  const of = (p: Plan) => p.args as { pools?: readonly string[]; recipe?: readonly string[] } | undefined, text = (xs?: readonly string[]) => xs?.join(", ") ?? "none";
-  const [a, b] = [of(before), of(after)], spot = reducedSecurity(before) || reducedSecurity(after);
-  const changed = [...JSON.stringify(a?.pools) !== JSON.stringify(b?.pools) ? [`pools ${text(b?.pools)} instead of ${text(a?.pools)}`] : [],
-    ...!spot && JSON.stringify(a?.recipe) !== JSON.stringify(b?.recipe) ? [`recipes ${text(b?.recipe)} instead of ${text(a?.recipe)}`] : []];
-  if (changed.length) reviewChanged(`Once its first price was checked, the plan selects ${changed.join(" and ")}; nothing was funded. Pass the pools and recipes to keep, or approve the new selection`);
+type Selection = NonNullable<SessionRecord["sessionApproval"]>["selection"];
+/** What a plan (or a preview) selects: an index's components, else each pool with its recipe. */
+function selectionOf(p: unknown): NonNullable<Selection> {
+  const { args, components } = p as { args?: { pools?: unknown; recipe?: unknown }; components?: unknown };
+  if (Array.isArray(components)) return { components: components.map((c) => String((c as { feed?: unknown } | undefined)?.feed)) };
+  const pools = Array.isArray(args?.pools) ? args.pools.map(String) : [], recipe = args?.recipe;
+  return { pools, recipe: pools.map((_, i) => String(Array.isArray(recipe) ? recipe[i] : recipe ?? "default")) };
+}
+/** A plan that creates selects what the session was shown: the same components, else the same pools with the same recipes, or the shown
+ *  recipes' own fallback to spot (approved apart, `reducedSecurity`). */
+function sameSelection(rec: SessionRecord, plan: Plan) {
+  const shown = rec.sessionApproval?.selection;
+  if (!shown || !plan.steps?.some((x) => x.kind === "create" || x.kind === "create+price")) return;
+  const got = selectionOf(plan), text = (xs?: readonly string[]) => xs?.length ? xs.join(", ") : "none";
+  const sorted = (xs?: readonly string[]) => JSON.stringify(Array.isArray(xs) ? [...xs].sort() : []);
+  const pairs = (x: NonNullable<Selection>) => sorted(x.pools?.map((pool, i) => `${pool} ${x.recipe?.[i]}`));
+  const spot = reducedSecurity(plan) && !!got.recipe?.every((r) => r === "default");
+  const changed = [...JSON.stringify(got.components ?? []) !== JSON.stringify(shown.components ?? []) ? [`components ${text(got.components)} instead of ${text(shown.components)}`] : [],
+    ...sorted(got.pools) !== sorted(shown.pools) ? [`pools ${text(got.pools)} instead of ${text(shown.pools)}`]
+      : !spot && pairs(got) !== pairs(shown) ? [`recipes ${text(got.recipe)} instead of ${text(shown.recipe)}`] : []];
+  if (changed.length) reviewChanged(`Since the selection shown, the plan selects ${changed.join(" and ")}${rec.fund.want ? "" : "; nothing was funded"
+  }. Pass the pools and recipes to keep, or approve the new selection`);
 }
 /** The dry run of the session route: the plan and the exact first deposit for a fresh session address. Stores and signs nothing. */
 export async function previewSession(host: Pick<SessionHost, "rpcUrl" | "plan" | "buildSwap" | "wallet">, kind: "feed" | "index", args: Record<string, unknown>) {

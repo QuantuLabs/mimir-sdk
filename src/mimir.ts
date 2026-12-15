@@ -25,8 +25,10 @@ export type MimirOptions = {
 };
 /** Session route only: `via: "session"` forces it; `mediaSha` goes to the CREATE memo; `agentUri(feed)` gives the 8004 link before the transfer. */
 export type SessionArgs = { via?: "session"; mediaSha?: string; agentUri?: (feed: string) => Promise<string>;
-  /** Terms reviewed in the session dry run. Without a preview the initial deposit plan sets the limits. */
-  sessionApproval?: { maxRefreshFeeLamports: bigint; reducedSecurity: boolean; tariffColaRaw?: bigint } };
+  /** Terms reviewed in the session dry run. Without a preview the initial deposit plan sets the limits. `selection`: the dry run itself (its
+   *  `args.pools` and `args.recipe`, or its `components`), which the session then acts on; without it, the selection of its first check. */
+  sessionApproval?: { maxRefreshFeeLamports: bigint; reducedSecurity: boolean; tariffColaRaw?: bigint;
+    selection?: { args: { pools?: readonly string[]; recipe?: string | readonly string[] } } | { components: readonly { feed: string }[] } } };
 /** The session route's exact first deposit (§4) and its terms. */
 export type SessionPreview = { depositLamports: bigint; terms: { planLamports: bigint; tokenAccountRent: bigint; rentMin0: bigint; colaIn: bigint; firstTransfer: bigint } };
 export type StepKind = Facade.StepKind;
