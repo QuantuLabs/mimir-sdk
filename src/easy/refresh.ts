@@ -70,10 +70,11 @@ export async function refreshInstructions(feeds: string | readonly string[], opt
   const prepared = await Promise.all(unique.map((account) => prepareRefresh(connection, read.program, account, opts.payer)));
   const ix = new Map(unique.map((a, i) => [a.address, prepared[i]!.instruction])), order: string[] = [];
   for (const a of read.accounts) for (const f of [...mode7Children(a).filter((c) => listed.has(c)), a.address]) if (!order.includes(f)) order.push(f);
-  const plan = () => planMimirV1ChildFirstRefresh(fetched.map((k) => [ix.get(k.address)!]), order.map((f) => ix.get(f)!), opts.payer as Address, 64, opts.alongside,
-    fetched.map((k) => mimirV1PointChild(decodeV1ClassicFeed(k.data))));
   const groups = (() => {
-    try { return plan(); } catch (e) { throw (e as { code?: unknown }).code === "TRANSACTION_TOO_LARGE" ? MimirError.from(e) : e; }
+    try {
+      return planMimirV1ChildFirstRefresh(fetched.map((k) => [ix.get(k.address)!]), order.map((f) => ix.get(f)!), opts.payer as Address, 64, opts.alongside,
+        fetched.map((k) => mimirV1PointChild(decodeV1ClassicFeed(k.data))));
+    } catch (e) { throw (e as { code?: unknown }).code === "TRANSACTION_TOO_LARGE" ? MimirError.from(e) : e; }
   })();
   const units = new Map(prepared.map((p) => [p.instruction, p.computeUnitLimit]));
   const fees = new Map(prepared.map((p) => [p.instruction, p.refreshFeeLamports ?? 0n]));

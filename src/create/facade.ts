@@ -954,9 +954,8 @@ async function planCompositeRaw(args: CompositeArgs): Promise<CompositePlan> {
 async function childPriceSteps(c: CompositeContext, payer: string, index?: MimirBetaInstruction): Promise<{ steps: PlannedStep[]; feeLamports: bigint }> {
   const id = (k: { feedId: string }) => getAddressEncoder().encode(k.feedId as Address), order = (a: { feedId: string }, b: { feedId: string }) => {
     const x = id(a), y = id(b), i = x.findIndex((v, j) => v !== y[j]); return i < 0 ? 0 : x[i]! - y[i]!; };
-  const kids: (CompositeContext['components'][number] & { refresh: Awaited<ReturnType<typeof refreshInstructions>> })[] = [];
-  for (const k of c.components) if (k.snapshot) kids.push({ ...k, refresh: await refreshInstructions(k.feed, { rpc: c.rpcUrl, payer }) });
-  kids.sort(order);
+  const kids = (await Promise.all(c.components.filter((k) => k.snapshot).map(async (k) => ({ ...k, refresh: await refreshInstructions(k.feed, { rpc: c.rpcUrl, payer }) }))))
+    .sort(order);
   if (!kids.length) return { steps: [], feeLamports: 0n };
   const fee = new Map(kids.flatMap((k) => k.refresh.instructions.map((ix) => [ix, k.refresh.refreshFeeLamports ?? 0n] as const)));
   const fees = planMimirV1ChildFirstRefresh(kids.map((k) => k.refresh.instructions), index ? [index] : [], payer as Address, 64, [], kids.map((k) => !!k.point)).slice(0, -1)

@@ -615,16 +615,16 @@ async function assertSplitFirstPriceFresh(deps: V1CreationDependencies, args: Pr
   const who = (i: number) => `${args.ticker} · ${venueLabel(args.pools[i]!.family)} pool ${shortAddress(args.pools[i]!.pool)}`;
   const rows: MimirV1SplitRow[] = [], refused: { words: string; detail: string }[] = [], unchecked: string[] = [], failures: unknown[] = [];
   for (const [i, pool] of args.pools.entries()) {
-    const priced = async () => {
-      const one = await v1.row(i), refresh = await firstRefresh(deps, args.authority, one, [pool], solFeed, coherence, reads);
-      return { one, bytes: await simulateFirstPrice(deps, who(i), args.authority, one.plan.instructions, refresh.instruction, refresh.rows, one.feed, lend) };
-    };
-    const got = await priced().catch((error: unknown) => {
+    let one: Awaited<ReturnType<typeof v1.row>>, bytes: Awaited<ReturnType<typeof simulateFirstPrice>>;
+    try {
+      one = await v1.row(i);
+      const refresh = await firstRefresh(deps, args.authority, one, [pool], solFeed, coherence, reads);
+      bytes = await simulateFirstPrice(deps, who(i), args.authority, one.plan.instructions, refresh.instruction, refresh.rows, one.feed, lend);
+    } catch (error) {
       if (error instanceof UnpriceableFeedError && !error.retry) refused.push({ words: refusalWords(error), detail: String(error.cause ?? '') });
       else failures.push(deps.isTransportError?.(error) ? new MimirError('RPC', `${who(i)}: its first price could not be simulated (the RPC failed). Nothing was sent.`, 'later', { cause: error }) : error);
-    });
-    if (!got) continue;
-    const { one, bytes } = got;
+      continue;
+    }
     if (!(bytes instanceof Uint8Array)) { unchecked.push(`${who(i)}: ${bytes === 'split' ? 'too large to simulate alone' : bytes.unchecked}`); continue; }
     const feed = decodeV1ClassicFeed(bytes, one.feed), no = notFresh(feed, who(i), one.policy, () => who(i));
     if (no) { refused.push(no); continue; }

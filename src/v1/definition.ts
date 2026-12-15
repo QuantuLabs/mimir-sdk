@@ -360,9 +360,9 @@ export async function prepareMimirV1ClassicCreation(rpc: MimirBetaFinalizedRpc, 
   const sealedPolicy = { policy, widenedBy: sealed?.widenedBy ?? [], classicRefreshFeeLamports };
   /** Row `i` alone: the CREATE of a one-row definition with the same descriptor, recipe, floors and policy caps. */
   const row = async (i: number) => ({ ...sealedPolicy, ...await create(i) });
-  const shares = mimirV1NormalizedWeights(a.weights ?? pools.map(() => 1));
   return { ...sealedPolicy, row, ...await create().catch((e: unknown) => {
-    throw e instanceof MimirBetaError && e.code === "CLASSIC_BOUNDED_WEIGHT_INSUFFICIENT"
-      ? Object.assign(e, { details: { ...e.details, rows: pools.map((p, i) => ({ index: i, pool: p.pool, recipe: recipes[i]!, shareBps: shares[i]! })) } }) : e;
+    if (!(e instanceof MimirBetaError) || e.code !== "CLASSIC_BOUNDED_WEIGHT_INSUFFICIENT") throw e;
+    const shares = mimirV1NormalizedWeights(a.weights ?? pools.map(() => 1));
+    throw Object.assign(e, { details: { ...e.details, rows: pools.map((p, i) => ({ index: i, pool: p.pool, recipe: recipes[i]!, shareBps: shares[i]! })) } });
   }) };
 }
