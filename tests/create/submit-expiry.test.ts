@@ -62,5 +62,21 @@ assert.ok(hookAt === 0 && historyReads >= 2, 'B5 the wait still reaches the outc
   const c = MimirError.from(e);
   assert.equal(c.code, 'RPC', `H7 code ${c.code}`); assert.equal(c.retry, 'later', 'H7 retryable');
 }
+// The expiry and its fence read the commitment the step waits for (Kit leaves `finalized`, the default, out of its requests): a finalized step
+// past its blockhash height at confirmed only is not expired yet.
+{
+  const reads: string[] = [];
+  let finalized = 9;
+  globalThis.fetch = (async (_u: unknown, init: { body: string }) => {
+    const body = JSON.parse(init.body), commitment = body.params?.[0]?.commitment ?? 'finalized';
+    const reply = (result: unknown) => new Response(JSON.stringify({ jsonrpc: '2.0', id: body.id, result }), { headers: { 'content-type': 'application/json' } });
+    if (body.method === 'getBlockHeight') { reads.push(commitment); return reply(commitment === 'finalized' ? finalized++ : 1_000); }
+    if (body.method === 'getSlot') { reads.push(`slot ${commitment}`); return reply(commitment === 'finalized' ? 590 : 600); }
+    if (body.method === 'getSignatureStatuses') return reply({ context: { slot: 600 }, value: [null] });
+    return reply('sig');
+  }) as never;
+  const outcome = (await submit(facadeRpc('http://127.0.0.1:1'), 'ws://127.0.0.1:1', new Uint8Array(100), '5'.repeat(88), 10n, undefined, 1_000)).outcome;
+  assert.deepEqual([outcome, reads], ['expired', ['finalized', 'finalized', 'finalized', 'slot finalized']], 'the finalized height decides');
+}
 console.log('submit expiry fence: ok');
 process.exit(0);

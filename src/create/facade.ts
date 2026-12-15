@@ -96,7 +96,7 @@ export type StepEvent = { kind: StepKind; state: 'prepared' | 'signed' | 'sent' 
 /** `pending`: a step was sent but its outcome is unknown (RPC unreachable); call `planFeed` again later to resume. `signatures` holds every sent step (slot 0n: not confirmed). */
 export type FeedReceipt = { state: 'ready' | 'failed' | 'pending'; feed: string; signatures: { kind: StepKind; signature: string; slot: bigint; lastValidBlockHeight?: string; sentSlot?: string }[]; price: Price | null; error?: MimirError };
 
-const fail = (code: MimirErrorCode, message: string, cause?: unknown, retry: 'never' | 'later' | 'now' = code === 'PLAN_STALE' ? 'now' : 'never'): never => { throw new MimirError(code, message, retry, { cause }); };
+const fail = (code: MimirErrorCode, message: string, cause?: unknown, retry: 'never' | 'later' | 'now' = code === 'PLAN_STALE' || code === 'EXPIRED' ? 'now' : 'never'): never => { throw new MimirError(code, message, retry, { cause }); };
 const SIGNATURE_FEE = 5_000n, PRIORITY_MICRO_LAMPORTS = 10_000n;
 const networkFee = (cu: number, signatures = 1) => SIGNATURE_FEE * BigInt(signatures) + BigInt(cu) * PRIORITY_MICRO_LAMPORTS / 1_000_000n;
 const NO_TARIFF: Tariff = { tariffColaRaw: 0n, tariffCola: '0' };
@@ -713,9 +713,9 @@ export async function submit(rpc: Rpc, wsUrl: string, signed: Uint8Array, signat
       return status as never;
     },
     expired: async () => {
-      const height = await patient(() => rpc.getBlockHeight({ commitment: 'confirmed' }).send()).catch(() => undefined);
+      const height = await patient(() => rpc.getBlockHeight({ commitment }).send()).catch(() => undefined);
       if (height === undefined || height <= lastValidBlockHeight) return false;
-      const at = await patient(() => rpc.getSlot({ commitment: 'confirmed' }).send()).catch(() => undefined);
+      const at = await patient(() => rpc.getSlot({ commitment }).send()).catch(() => undefined);
       if (at === undefined) return false;
       fence = BigInt(at);
       return true;

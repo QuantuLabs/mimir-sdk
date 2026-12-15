@@ -16,7 +16,12 @@ export const TARIFF = 1_000_000n, CREATE_DEBIT = 15_000_000n;
 export type Acc = { lamports: bigint; owner: string; data: Uint8Array };
 export type Ev = { kind: string; state: string; signature?: string };
 
-const txs = new Map<number, { payer: string; signers: string[]; instructions: { programAddress: string; accounts: { address: string; isSigner: boolean; isWritable: boolean }[]; data: Uint8Array }[]; lvbh: bigint; kind?: string }>();
+type Tx = { payer: string; signers: string[]; instructions: { programAddress: string; accounts: { address: string; isSigner: boolean; isWritable: boolean }[]; data: Uint8Array }[]; lvbh: bigint; kind?: string };
+const txs = new Map<number, Tx>();
+/** Real Transaction V1 wires (compiled by the real compiler) and what each does on this chain: signed by the real signer, applied like the fake ones. */
+const reals: { message: Uint8Array; tx: Tx }[] = [];
+export const realTx = (message: Uint8Array, tx: Tx) => { reals.push({ message, tx }); };
+const realOf = (wire: Uint8Array) => reals.find((r) => wire.length >= r.message.length && r.message.every((b, i) => wire[i] === b))?.tx;
 export const tokenData = (mint: string, owner: string, amount: bigint, frozen = false) => {
   const d = new Uint8Array(165), v = new DataView(d.buffer);
   d.set(bs58.decode(mint), 0); d.set(bs58.decode(owner), 32); v.setBigUint64(64, amount, true); d[108] = frozen ? 2 : 1; if (mint === WSOL) v.setUint32(109, 1, true);
@@ -32,8 +37,8 @@ export const accountJson = (a: Acc | undefined) => a ? { lamports: a.lamports, o
 export const assetData = (owner: string) => Uint8Array.of(1, ...bs58.decode(owner), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
 
 /** Applies one transaction to a copy of the chain (fee first); throws like a failed simulation. */
-export function apply(c: Map<string, Acc>, id: number) {
-  const tx = txs.get(id)!, next = new Map([...c].map(([k, v]) => [k, { ...v, data: v.data.slice() }]));
+export function apply(c: Map<string, Acc>, id: number | Tx) {
+  const tx = typeof id === "number" ? txs.get(id)! : id, next = new Map([...c].map(([k, v]) => [k, { ...v, data: v.data.slice() }]));
   const get = (k: string) => next.get(k) ?? (() => { throw new Error(`missing ${k}`); })();
   const debit = (k: string, n: bigint) => { const a = get(k); if (a.lamports < n) throw new Error("insufficient"); a.lamports -= n; if (a.lamports === 0n && a.owner === SYSTEM) next.delete(k); };
   const credit = (k: string, n: bigint) => { const a = next.get(k) ?? { lamports: 0n, owner: SYSTEM, data: new Uint8Array() }; a.lamports += n; next.set(k, a); };
@@ -120,7 +125,7 @@ export const rpc = {
   getBlockHeight: () => ({ send: async () => (s.height += s.heightTick) }),
   getLatestBlockhash: () => ({ send: async () => ({ context: { slot: s.height + s.fenceSlot }, value: { blockhash: bs58.encode(new Uint8Array(32).fill(Number(s.height % 250n))), lastValidBlockHeight: s.height + 150n } }) }),
   simulateTransaction: (b64: string, cfg: { accounts: { addresses: string[] } }) => ({ send: async () => {
-    try { const n = apply(s.chain, idOf(Buffer.from(b64, "base64"))), value = { err: null, accounts: s.truncateSim ? [] : cfg.accounts.addresses.map((k) => accountJson(n.get(k))) }; return s.simNull ? null : { context: { slot: 1n }, value: s.simPatch ? s.simPatch(value) : value }; }
+    try { const wire = Buffer.from(b64, "base64"), n = apply(s.chain, realOf(wire) ?? idOf(wire)), value = { err: null, accounts: s.truncateSim ? [] : cfg.accounts.addresses.map((k) => accountJson(n.get(k))) }; return s.simNull ? null : { context: { slot: 1n }, value: s.simPatch ? s.simPatch(value) : value }; }
     catch (e) { return { context: { slot: 1n }, value: { err: String((e as Error).message), accounts: null } }; } } }),
   getSignatureStatuses: (sigs: string[]) => ({ send: async () => ({ context: { slot: s.height + s.ctxSlot }, value: sigs.map((sig) => s.statusShape ? s.statusShape : s.statuses.has(sig) ? { slot: s.height, confirmations: s.statuses.get(sig) === "nonfinal" ? 1 : null,
     confirmationStatus: s.statuses.get(sig) === "nonfinal" ? "confirmed" : "finalized", err: s.statuses.get(sig) === "ok" ? null : {}, status: s.statuses.get(sig) === "ok" ? { Ok: null } : { Err: {} } } : null) }) }),
@@ -160,6 +165,7 @@ mock.module(at("beta/transactionV1.ts"), { namedExports: { ...real_transactionV1
       serializedMessage: message, serializedTransaction: wire, messageHash: String(id), config: { computeUnitLimit: 200_000 } };
   },
   partiallySignMimirBetaTransactionV1: async (a: { transaction: { serializedTransaction: Uint8Array; requiredSigners: string[]; serializedMessage: Uint8Array }; signerAddress: string }) => {
+    if (realOf(a.transaction.serializedTransaction)) return real_transactionV1.partiallySignMimirBetaTransactionV1(a);
     const wire = a.transaction.serializedTransaction.slice(), i = a.transaction.requiredSigners.indexOf(a.signerAddress), id = idOf(wire);
     if (i < 0) throw new Error("not a signer");
     const sig = new Uint8Array(64).fill(0xaa); new DataView(sig.buffer).setUint32(0, id, true); sig[4] = i + 1;
