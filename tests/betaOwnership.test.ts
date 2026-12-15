@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { webcrypto } from "node:crypto";
+import { readFileSync } from "node:fs";
 import bs58 from "bs58";
+import { getTransactionDecoder } from "@solana/transactions";
 import {
   Key,
   PluginType,
@@ -460,6 +462,15 @@ const insertBudget = (message: ClaimV1, data: Uint8Array): ClaimV1 => {
       ...message.instructionHeaders],
     instructionPayloads: [{ instructionAccountIndices: [], instructionData: data }, ...message.instructionPayloads] };
 };
+const solflareGuard = (getCompiledTransactionMessageDecoder().decode(getTransactionDecoder().decode(Buffer.from(JSON.parse(readFileSync(
+  new URL("./fixtures/solflareGuardOneSignerV1.json", import.meta.url), "utf8")).enrichedTxBase64, "base64")).messageBytes) as ClaimV1).instructionPayloads[1]!.instructionData;
+const solflarePayerGuard = (message: ClaimV1): ClaimV1 => {
+  const staticAccounts = [...message.staticAccounts, "L2TExMFKdjpN9kozasaurPirfHy9P8sbXoAN1qA3S95" as Address];
+  return { ...message, staticAccounts, numStaticAccounts: staticAccounts.length, numInstructions: message.numInstructions + 1,
+    header: { ...message.header, numReadonlyNonSignerAccounts: message.header.numReadonlyNonSignerAccounts + 1 },
+    instructionHeaders: [...message.instructionHeaders, { programAccountIndex: staticAccounts.length - 1, numInstructionAccounts: 1, numInstructionDataBytes: solflareGuard.length }],
+    instructionPayloads: [...message.instructionPayloads, { instructionAccountIndices: [0], instructionData: solflareGuard }] };
+};
 assert.equal(claimCompiled.configValues[0]!.value, 14000n);
 const claimWire = async (messageBytes: Uint8Array) => {
   const signatureBytes = new Uint8Array(await webcrypto.subtle.sign("Ed25519", ownerKeys.privateKey, messageBytes));
@@ -480,6 +491,8 @@ const rewrittenClaims: Array<[string, Uint8Array]> = [
   ["insert CB disc-3 + key", encodeClaim(insertBudget(claimCompiled, Uint8Array.of(3, 5, 0, 0, 0, 0, 0, 0, 0)))],
   ["insert CB disc-2 + disc-3 + key", encodeClaim(insertBudget(insertBudget(claimCompiled, Uint8Array.of(3, 5, 0, 0, 0, 0, 0, 0, 0)),
     Uint8Array.of(2, 0x20, 0xa1, 0x07, 0)))],
+  ["Solflare 16/12: fee 14000 -> 140000 + payer assertion", encodeClaim(solflarePayerGuard({ ...claimCompiled,
+    configValues: claimCompiled.configValues.map((value, at) => at === 0 ? { ...value, value: 140000n } : value) as ClaimV1["configValues"] }))],
 ];
 for (const [label, walletMessage] of rewrittenClaims) {
   const unchanged = label === "unchanged";

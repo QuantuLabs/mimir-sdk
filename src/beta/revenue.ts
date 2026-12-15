@@ -22,8 +22,8 @@ import {
 import {
   MIMIR_BETA_TRANSACTION_V1_MIN_PRIORITY_FEE_LAMPORTS,
   compileMimirBetaTransactionV1,
-  isMimirBetaFeeOnlyWalletRewriteV1,
   isMimirBetaTransactionV1ConfigEnvelope,
+  isMimirBetaWalletRewriteV1,
   mimirBetaReviewedMessageOfWalletV1,
   verifyMimirBetaWalletSignedTransactionV1,
 } from "./transactionV1.js";
@@ -231,7 +231,7 @@ async function authenticateClaimMessage(
       reviewedBytes = mimirBetaReviewedMessageOfWalletV1(messageBytes, { requiredSigners: [review.currentOwner],
         instructions: [review.instruction], packet: review.packet, messageHash: review.messageHash });
     } catch { return betaError(conflict, "Claim message does not reconstruct the reviewed message"); }
-    if (!isMimirBetaFeeOnlyWalletRewriteV1(reviewedBytes, messageBytes)) betaError(conflict, "Claim message is not a fee-only rewrite of the review");
+    if (!isMimirBetaWalletRewriteV1(reviewedBytes, messageBytes)) betaError(conflict, "Claim message is not an admitted rewrite of the review");
   }
   const message = decode(reviewedBytes);
   if (message.version !== 1) return betaError(conflict, "Claim message is not Transaction v1");
