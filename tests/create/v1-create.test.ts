@@ -180,6 +180,24 @@ it('a transferred child beside a mode-7 child is accepted: its Core asset owner 
   } finally { seen.rows = undefined; }
 });
 
+it('a snapshot child the index cannot read is refused by name before any pool is read', async () => {
+  const data = new Uint8Array(readFileSync('tests/fixtures/layout_v1/classic/reference_usdc_cpmm_m0.bin'));
+  const store = new Map<Address, Acc>(), ids = [addr(62), addr(63)], feeds: Address[] = [];
+  for (const id of ids) {
+    const [feed] = await V1.findMimirV1ClassicFeedPda(programId, id), bytes = data.slice();
+    bytes.set(getAddressEncoder().encode(feed), 48);
+    bytes.set(getAddressEncoder().encode(id), 16);
+    store.set(feed, { owner: programId, executable: false, data: bytes }); feeds.push(feed);
+  }
+  const rpc = await chain(store), gma = rpc.getMultipleAccounts, asked: Address[] = [];
+  rpc.getMultipleAccounts = (xs: readonly Address[]) => { asked.push(...xs); return gma(xs); };
+  seen.rows = 2;
+  const error = await draftV1Composite(deps(rpc), { authority: payer, ticker: 'PAIR', quoteMint: SOL, displayName: '', policy: compositePolicy,
+    components: ids.map((feedId) => ({ feedId, quantityX64: 1n << 64n })) } as never).then(() => null, (e: Error) => e).finally(() => { seen.rows = undefined; });
+  expect(feeds.some((feed) => error?.message.includes(`${feed} cannot be read through its published price: it publishes in ${USDC_QUOTE_MINT}, not the index quote ${SOL}`))).toBe(true);
+  expect(asked).not.toContain(cola);
+});
+
 const SOL = 'So11111111111111111111111111111111111111112' as Address;
 const compositePolicy = { priceExponent: -8, maxSnapshotAgeSlots: 150, maxComponentSnapshotAgeSlots: 150, maxComponentConfidenceBps: 500, maxComponentDispersionBps: 100 };
 
