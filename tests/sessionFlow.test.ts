@@ -1041,6 +1041,20 @@ await check("R4-06: a sign-only funding wire is sent with preflight", async () =
   try { await startSession(host(), "feed", { mint: "M" }); } finally { s.signedMode = ""; }
   assert.ok(s.sendCfgs.length > 0); assert.ok(s.sendCfgs.every((c) => c.skipPreflight !== true), JSON.stringify(s.sendCfgs));
 });
+await check("a busy plan before the deposit is planned again silently, 3 times in all; still busy, it keeps now and names no session to resume", async () => {
+  await isolate(); reset();
+  const base = host() as unknown as { plan: (...a: unknown[]) => Promise<unknown> }, busy = (n: number) => { let calls = 0; return { ...base, calls: () => calls, plan: async (...a: unknown[]) => {
+    calls++;
+    if (n-- > 0) throw new MimirError("UNPRICEABLE", "WIF: its first price fails (StaleSourceActivity). Choose other pools. Nothing was sent.", "now");
+    return base.plan(...a);
+  } }; };
+  assert.equal((await startSession(busy(1) as never, "feed", { mint: "M" })).state, "ready");
+  reset();
+  const always = busy(99), funds = s.fundCalls, stored = (await store.list()).length;
+  const e = await startSession(always as never, "feed", { mint: "M" }).then(() => null, (x: SessionError) => x);
+  assert.deepEqual([e?.code, e?.retry, e?.session, /resume/i.test(e?.hint ?? ""), always.calls(), s.fundCalls - funds, (await store.list()).length - stored],
+    ["UNPRICEABLE", "now", undefined, false, 3, 0, 0]);
+});
 const reduced = "reduced security: native fallback to spot";
 const sessionApproval = { maxRefreshFeeLamports: 0n, reducedSecurity: false };
 /** A session preview, of a feed or of an index, fills `sessionApproval.selection` as it is (types only). */

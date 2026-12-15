@@ -113,6 +113,18 @@ export class MimirError extends Error {
   }
 }
 
+/** @internal Plans again from fresh reads while planning answers `now`, 3 plans within about 1.5 s; then that answer, its hint pointing to no resume. */
+export async function planAgainWhileBusy<T>(plan: () => Promise<T>): Promise<T> {
+  for (let attempt = 1; ; attempt++) {
+    try { return await plan(); } catch (error) {
+      const e = MimirError.from(error);
+      if (e.retry !== "now") throw error;
+      if (attempt >= 3) throw Object.assign(e, { hint: HINTS.now });
+      await new Promise((resolve) => setTimeout(resolve, 500 * attempt));
+    }
+  }
+}
+
 type Classify = (error: unknown, options: { program?: string; instructions?: readonly { programAddress: string }[] }) => MimirError;
 /** Without the program-error parser loaded (any send, simulation or RPC read loads it): transport, expiry and Mimir's custom error number from the logs. */
 let classify: Classify = (error, options) => {

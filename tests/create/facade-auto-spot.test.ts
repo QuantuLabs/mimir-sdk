@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mock } from 'node:test';
 import { bytesAddress } from '../../src/beta/bytes.js';
 import { MimirBetaCollateralRequiredError } from '../../src/beta/errors.js';
-import { MimirError } from '../../src/easy/error.js';
+import { HINTS, MimirError } from '../../src/easy/error.js';
 import * as V1Create from '../../src/create/v1-create.js';
 import { UnpriceableFeedError } from '../../src/create/errors.js';
 import { SOL_MINT } from '../mimir/fixtures.js';
@@ -25,14 +25,14 @@ let adapterType = 2;
 mock.module(new URL('../../src/create/discovery.ts', import.meta.url).href, { namedExports: {
   resolveEligiblePoolsSplit: async (_rpc: unknown, _mint: string, quoteMint: string) => [{ pool, family: adapterType === 2 ? 'raydium-cpmm' : 'meteora-dlmm', quoteMint,
     minDepthTo50BpsNative: quoteMint === SOL_MINT ? 200n * 10n ** 9n : 20_000n * 10n ** 6n, creation: { adapterType, adapterVersion: 0 } }] } });
-let late = false, busy = false;
+let late = false, busy = 0, ready = false;
 const attempts: string[] = [];
 mock.module(new URL('../../src/create/v1-create.ts', import.meta.url).href, { namedExports: { ...V1Create,
   prepareV1SimpleFeed: async (_deps: unknown, args: { recipes?: string[] }) => {
     attempts.push(args.recipes?.[0] ?? 'default');
     // As the first-price simulation refuses a refresh the program answers StaleSourceActivity (15): rebuild now.
-    if (args.recipes && busy) throw new UnpriceableFeedError('ABC: its first price fails (StaleSourceActivity). Choose other pools. Nothing was sent.', { retry: 'now', cause: 15 });
-    if (args.recipes && (!late || attempts.length > 1)) throw new MimirError(late ? 'UNPRICEABLE' : 'CLASSIC_NATIVE_NOT_READY', 'idle pool', 'later');
+    if (args.recipes && busy > 0 && busy--) throw new UnpriceableFeedError('ABC: its first price fails (StaleSourceActivity). Choose other pools. Nothing was sent.', { retry: 'now', cause: 15 });
+    if (args.recipes && !ready && (!late || attempts.length > 1)) throw new MimirError(late ? 'UNPRICEABLE' : 'CLASSIC_NATIVE_NOT_READY', 'idle pool', 'later');
     throw new MimirBetaCollateralRequiredError({ feedId: payer, requiredAmountRaw: 1n, decimals: 0, accountMissing: false } as never);
   } } });
 mock.module(new URL('../../src/create/collateral-purchase.ts', import.meta.url).href, { namedExports: { prepareCollateralPurchase: async () => ({
@@ -99,13 +99,13 @@ for (const input of inputs) {
   assert.deepEqual([...new Set(urls)], [custom]);
 }
 // A native first price answering `now` (busy) is not native unavailability: planned or at a later step, explicit, automatic or required
-// market-grade, it reaches the caller to rebuild, and the plan keeps its native recipe.
+// market-grade, it reaches the caller to rebuild, and the plan keeps its native recipe. Planning asks again silently first, 3 times in all.
 {
   adapterType = 2; late = true; attempts.length = 0;
   const { prepareFeed, prepareStep } = await import('../../src/create/facade.js');
   const plan = await prepareFeed({ payer, ticker: 'ABC', baseMint: mint, quote: 'USDC', pools: [pool] });
   assert.deepEqual(plan.args.recipe, ['native-bounded']);
-  busy = true;
+  busy = 99;
   const outcomes: unknown[] = [];
   for (const more of [{ recipe: 'native-bounded' }, {}, { require: 'market-grade' }] as const) {
     attempts.length = 0;
@@ -113,8 +113,22 @@ for (const input of inputs) {
   }
   attempts.length = 0;
   outcomes.push(await prepareStep(plan, 0).then(() => 'built', (e: MimirError) => [e.code, e.retry, [...attempts], plan.args.recipe]));
-  busy = false;
-  const now = ['UNPRICEABLE', 'now', ['native-bounded']];
-  assert.deepEqual(outcomes, [now, now, now, [...now, ['native-bounded']]]);
+  busy = 0;
+  const now = (n: number) => ['UNPRICEABLE', 'now', Array.from({ length: n }, () => 'native-bounded')];
+  assert.deepEqual(outcomes, [now(3), now(3), now(3), [...now(1), ['native-bounded']]]);
+}
+// The dry run alike: busy once, the next plan prices; busy throughout, the error keeps `now` after 3 plans, its hint pointing to no resume.
+{
+  adapterType = 2; late = false;
+  const dry = async (times: number, more: object) => {
+    busy = times; ready = true; attempts.length = 0;
+    const out = await mimir.createFeed({ mint, payer, ticker: 'ABC', quote: 'USDC', pools: [pool], dryRun: true, ...more } as never)
+      .then((p: { args: { recipe?: unknown } }) => ['planned', p.args.recipe], (e: MimirError) => [e.code, e.retry, e.hint]);
+    busy = 0; ready = false;
+    return [out, attempts.length];
+  };
+  const exhausted = [['UNPRICEABLE', 'now', HINTS.now], 3];
+  assert.deepEqual([await dry(1, {}), await dry(99, { recipe: 'native-bounded' }), await dry(99, {}), await dry(99, { require: 'market-grade' })],
+    [[['planned', ['native-bounded']], 2], exhausted, exhausted, exhausted]);
 }
 console.log('auto spot keeps endpoints: ok');

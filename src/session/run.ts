@@ -2,7 +2,7 @@ import bs58 from "bs58";
 import { deserializeAssetV1, Key } from "@metaplex-foundation/mpl-core";
 import { lamports as umiLamports, publicKey as umiKey } from "@metaplex-foundation/umi";
 import { getAddressEncoder, getAddressFromPublicKey, getProgramDerivedAddress, isOffCurveAddress, type Address } from "@solana/kit";
-import { MimirError } from "../easy/error.js";
+import { MimirError, planAgainWhileBusy } from "../easy/error.js";
 import type { SessionArgs } from "../mimir.js";
 import { base64, fromBase64 } from "../beta/bytes.js";
 import { compileMimirBetaTransactionV1, partiallySignMimirBetaTransactionV1 } from "../beta/transactionV1.js";
@@ -305,7 +305,7 @@ async function startLocked(host: SessionHost, kind: "feed" | "index", args: Reco
     await fund(host, rpc, rec, d.lamports, 0n, shownWarnings(d.plan.warnings));
     return continueSession(host, rec, true);
   }).catch((e) => {
-    if (e instanceof MimirError && e.code === "REVIEW_CHANGED" && !rec.fund.want) throw e;
+    if (!rec.fund.want) throw e;
     throw sessionError(address, e);
   });
   return out ?? unavailable("the session is locked by another run");
@@ -313,7 +313,7 @@ async function startLocked(host: SessionHost, kind: "feed" | "index", args: Reco
 
 /** §4 sizing, shared by the run and the dry run: the plan with this payer, a live COLA quote, the one deposit. */
 export async function sizeDeposit(host: Pick<SessionHost, "plan" | "buildSwap">, rpc: Rpc, rec: Pick<SessionRecord, "address" | "kind" | "args"> & Partial<SessionRecord>, extra: object = {}) {
-  const plan = await host.plan(rec as SessionRecord, extra);
+  const plan = await planAgainWhileBusy(() => host.plan(rec as SessionRecord, extra));
   const rent = (n: bigint) => readRentExemptLamports(rpc as never, n);
   const [rent0, rent165] = await Promise.all([rent(0n), rent(165n)]);
   const firstTransfer = firstTransferLamports((n) => rent0 + n * ((rent165 - rent0) / 165n));

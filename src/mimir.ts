@@ -1,4 +1,4 @@
-import { DEFAULT_API, DEFAULT_RPC, MimirError, type MimirRetry } from "./easy/error.js";
+import { DEFAULT_API, DEFAULT_RPC, MimirError, planAgainWhileBusy, type MimirRetry } from "./easy/error.js";
 import type { Price as ChainPrice } from "./easy/price.js";
 import { api, CODES, fromChain, priceFromJson, retryOf, type Price } from "./api/client.js";
 import { normaliseWallet, type MimirSigner, type WalletInput } from "./wallet.js";
@@ -350,16 +350,16 @@ export class Mimir {
     if (!args || typeof args !== "object" || typeof args.mint !== "string" || !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(args.mint)) throw new MimirError("INVALID_INPUT", "createFeed takes { mint }", "never", { hint: "Pass the token's mint address: createFeed({ mint })." });
     const owner = !args.dryRun && !args.skipSend ? this.#payer() : null;
     if (!this.#rpc) throw new MimirError("INVALID_INPUT", "createFeed needs rpc", "never", { hint: "Pass your RPC: new Mimir({ wallet, rpc }). The dry run needs it too." });
-    const f = await facade();
+    const f = await facade(), plan = (payer: string) => planAgainWhileBusy(() => this.#plan(args, payer));
     try {
       if (args.dryRun && args.via === "session") return await this.#preview("feed", args) as never;
-      if (args.dryRun) return await this.#plan(args, args.payer ?? this.address ?? await freshPayer());
-      if (args.skipSend) return await this.#server(args as CreateFeedArgs & SplitArgs, (payer) => this.#plan(args, payer),
+      if (args.dryRun) return await plan(args.payer ?? this.address ?? await freshPayer());
+      if (args.skipSend) return await this.#server(args as CreateFeedArgs & SplitArgs, plan,
         (plan, i) => f.prepareStep(plan as Facade.FeedPlan, i),
         async (feed, payer) => (await (await import("./create/token.js")).existingFeeds(args.mint, this.#txRpc)).some((e) => e.feed === feed && e.creator === payer));
       if (args.via === "session" || this.route === "session") return await this.#session("feed", args, owner!);
       const payer = this.#payer();
-      return await this.#run(() => this.#plan(args, payer), (plan, opts) => f.createFeed(plan as Facade.FeedPlan, opts), args.onStep, args.after ?? args.resume?.after);
+      return await this.#run(() => plan(payer), (p, opts) => f.createFeed(p as Facade.FeedPlan, opts), args.onStep, args.after ?? args.resume?.after);
     } catch (e) { return f.typed(e, args.after ?? args.resume?.after); }
   }
 
@@ -375,8 +375,8 @@ export class Mimir {
     const f = await facade();
     const components = Array.isArray(args.components) ? args.components
       : Object.entries(args.components).map(([feed, q]) => ({ feed, quantity: typeof q === "number" ? q.toLocaleString("en-US", { useGrouping: false, maximumFractionDigits: 9 }) : q }));
-    const plan = (payer: string, extra: object = {}) => f.planComposite({ payer, ticker: args.ticker, components, quote: args.quote ?? "USDC", rpc: this.#txRpc,
-      ...(this.#buildSwap ? { buildSwap: this.#buildSwap } : {}), ...(args.mediaSha ? { mediaMemoSha: args.mediaSha } : {}), ...extra }).catch((e) => {
+    const plan = (payer: string, extra: object = {}) => planAgainWhileBusy(() => f.planComposite({ payer, ticker: args.ticker, components, quote: args.quote ?? "USDC", rpc: this.#txRpc,
+      ...(this.#buildSwap ? { buildSwap: this.#buildSwap } : {}), ...(args.mediaSha ? { mediaMemoSha: args.mediaSha } : {}), ...extra })).catch((e) => {
       if (e instanceof MimirError && e.code === "NOT_FOUND" && /no feed with this ticker/.test(e.message)) {
         throw new MimirError("NOT_FOUND", e.message, "never", { hint: "Create it first: createFeed({ mint, pools: [onePool] })." });
       }
