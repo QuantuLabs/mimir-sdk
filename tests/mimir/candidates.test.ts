@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import bs58 from 'bs58';
 import { fakeRpc, mockApi, b64, WIF_MINT, USDC_MINT } from './fixtures.js';
 import { poolCandidates, clearCandidateCache, scanQueries } from '../../src/create/candidates.js';
+import { candidatePools } from '../../src/create/helpers.js';
 
 const key = (i: number, tag: number) => bs58.encode(Uint8Array.from({ length: 32 }, (_, j) => (j === 0 ? tag : j === 1 ? i : 7)));
 const queries = scanQueries(WIF_MINT, USDC_MINT);
@@ -35,7 +36,9 @@ try {
   assert.equal(gpa.length, 16, '15 queries + the one 429 retry');
   for (const c of gpa) { const cfg = c.params[1] as { encoding: string; commitment: string; dataSlice: { length: number } }; assert.deepEqual([cfg.encoding, cfg.commitment], ['base64', 'confirmed']); assert.ok(cfg.dataSlice.length <= 112); }
   assert.equal(rpc.calls.filter((c) => c.method === 'getMultipleAccounts').length, 1);
-  assert.deepEqual(a.map((x) => x.venue), ['meteora-dlmm', 'meteora-dlmm', 'meteora-dlmm', 'meteora-dlmm', queries[0]!.family], 'top 4 per venue, deepest first');
+  assert.deepEqual(a.map((x) => [x.venue, x.status ?? 'check']), [...Array(4).fill(['meteora-dlmm', 'check']), [queries[0]!.family, 'check'],
+    ['meteora-dlmm', 'not-shown'], ['meteora-dlmm', 'not-shown']], 'top 4 per venue, deepest first; the pools past the limit reported, not dropped');
+  assert.deepEqual(candidatePools(a).statuses.map((s) => [s.status, s.reason]), Array(2).fill(['not-shown', 'beyond the 8 pools (4 per exchange) a search checks; list it in pools to check it']));
   assert.deepEqual(a.slice(0, 4).map((x) => x.quoteReserveRaw), [1005n, 1004n, 1003n, 1002n]);
   const calls = rpc.calls.length;
   await poolCandidates(WIF_MINT, 'USDC', { rpc: rpc.url });

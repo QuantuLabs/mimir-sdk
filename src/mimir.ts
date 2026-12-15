@@ -52,6 +52,8 @@ export type CreateFeedArgs = {
   quote?: "USDC" | "SOL";
   pools?: string[];
   recipe?: Facade.Recipe | Facade.Recipe[];
+  /** One weight per pool of `pools`, 1 to 10,000; default as `FeedArgs.weights`. */
+  weights?: number[];
   require?: RecommendRequire;
   /** "new": create another feed when one exists for this token. */
   variant?: "new";
@@ -273,7 +275,7 @@ export class Mimir {
         { hint: mine ? `This is your feed: read it with mimir.price('${mine.ticker}').` : `Read it with mimir.price('${first.ticker}'), or pass variant: 'new' to create your own.`, feeds: existing.map(({ feed, ticker, quote }) => ({ feed, ticker, quote })) });
     }
     let quote: "USDC" | "SOL" = args.quote ?? "USDC", pools: string[] | undefined = args.pools, recipe = args.recipe, warnings = [...token.warnings];
-    let pick: ((tooLarge: readonly string[]) => void) | undefined;
+    let pick: ((tooLarge: readonly string[]) => void) | undefined, searched: Facade.PoolStatus[] | undefined;
     let solUsdcX64: bigint | undefined;
     const solPriceX64 = async () => {
       const sol = await this.price("SOL").catch(() => null);
@@ -287,19 +289,21 @@ export class Mimir {
       const { poolCandidates } = await import("./create/candidates.js");
       const { resolveEligiblePoolsSplit } = await import("./create/discovery.js");
       const { recommend } = await import("./create/recommend.js");
-      const { SOL_QUOTE_MINT, USDC_QUOTE_MINT } = await import("./create/helpers.js");
-      const kit = f.facadeRpc(rpc);
-      const eligible = (await Promise.all(quotes.map(async (q) => {
-        const c = await poolCandidates(args.mint, q, this.mode === "rpc" ? { rpc } : { api: this.#api });
-        return c.length ? resolveEligiblePoolsSplit(kit as never, args.mint as never, (q === "SOL" ? SOL_QUOTE_MINT : USDC_QUOTE_MINT), c.map((x) => x.pool) as never) : [];
-      }))).flat();
+      const { candidatePools, plannedPools, SOL_QUOTE_MINT, USDC_QUOTE_MINT } = await import("./create/helpers.js");
+      const kit = f.facadeRpc(rpc), hint = `Mimir prices pools on Orca, Raydium (CLMM, CPMM, AMM v4), Meteora (DLMM, DAMM v2) and PumpSwap; none can price this token${args.quote === "USDC" ? " in USDC: try quote: 'SOL'" : ""}.`;
+      const found = await Promise.all(quotes.map(async (q) => {
+        const c = candidatePools(await poolCandidates(args.mint, q, this.mode === "rpc" ? { rpc } : { api: this.#api })), statuses: Facade.PoolStatus[] = [];
+        const pools = c.wanted.length ? await resolveEligiblePoolsSplit(kit as never, args.mint as never, (q === "SOL" ? SOL_QUOTE_MINT : USDC_QUOTE_MINT), c.wanted as never, statuses) : [];
+        return { pools, statuses: [...statuses, ...c.statuses] };
+      }));
+      searched = found.flatMap((x) => x.statuses);
+      const eligible = found.some((x) => x.pools.length || x.statuses.length) ? plannedPools(found.flatMap((x) => x.pools), searched, false, args.mint, hint) : [];
       if (eligible.some((p) => p.quoteMint === SOL_QUOTE_MINT)) solUsdcX64 = await solPriceX64();
       // The best-scoring set whose CREATE fits one transaction: a set the builder measured too large is left out of the ranking.
       pick = (tooLarge) => {
         const rec = recommend(eligible, { usdcMint: USDC_QUOTE_MINT, solUsdcX64, require: args.require, recipe: args.recipe,
           admit: (set) => !tooLarge.includes(set.map((p) => p.pool).join()) });
-        if (!rec) throw new MimirError("NO_POOL", eligible.length ? `no pool set of ${args.mint} ${tooLarge.length ? "fits one creation transaction" : args.require ? `meets ${JSON.stringify(args.require)}` : "can be scored"}` : `no eligible pool for ${args.mint}`, "never",
-          { hint: `Mimir prices pools on Orca, Raydium (CLMM, CPMM, AMM v4), Meteora (DLMM, DAMM v2) and PumpSwap; none can price this token${args.quote === "USDC" ? " in USDC: try quote: 'SOL'" : ""}.` });
+        if (!rec) throw new MimirError("NO_POOL", eligible.length ? `no pool set of ${args.mint} ${tooLarge.length ? "fits one creation transaction" : args.require ? `meets ${JSON.stringify(args.require)}` : "can be scored"}` : `no eligible pool for ${args.mint}`, "never", { hint });
         quote = rec.pools[0]!.quoteMint === SOL_QUOTE_MINT ? "SOL" : "USDC";
         pools = rec.pools.map((p) => p.pool);
         recipe = args.recipe ?? pools.map((p) => (rec.choices[p]?.recipe ?? "default") as Facade.Recipe);
@@ -307,7 +311,8 @@ export class Mimir {
       pick([]);
     }
     const ticker = (own?.ticker ?? args.ticker ?? await autoTicker(token.symbol, rpc, args.mint)).toUpperCase();
-    const prepare = () => f.prepareFeed({ payer, ticker, baseMint: args.mint, quote, rpc, ...(pools ? { pools } : {}), ...(recipe ? { recipe } : {}),
+    if (args.weights && !args.pools) throw new MimirError("INVALID_INPUT", "weights needs pools", "never", { hint: "Pass the pools the weights apply to: createFeed({ mint, pools, weights })." });
+    const prepare = () => f.prepareFeed({ payer, ticker, baseMint: args.mint, quote, rpc, ...(pools ? { pools } : {}), ...(recipe ? { recipe } : {}), ...(args.weights ? { weights: args.weights } : {}),
       ...(args.recipe === undefined ? { autoRecipe: true } : {}),
       ...(args.require ? { require: args.require, solUsdcX64 } : {}),
       ...(this.mode === "rpc" ? { discovery: "rpc" as const } : { api: this.#api }), ...(this.#buildSwap ? { buildSwap: this.#buildSwap } : {}),
@@ -323,7 +328,7 @@ export class Mimir {
       });
     }
     if (pick && quote === "SOL") warnings.push("SOL-quoted pools scored best: the feed is SOL-quoted; prices are returned in USDC through Mimir's SOL/USDC feed");
-    return { ...plan, symbol: token.symbol, warnings: [...warnings, ...plan.warnings] };
+    return { ...plan, symbol: token.symbol, warnings: [...warnings, ...plan.warnings], ...(searched ? { poolStatus: searched } : {}) };
   }
 
   /**

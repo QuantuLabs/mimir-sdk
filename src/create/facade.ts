@@ -2,7 +2,7 @@ import { decodeMimirBetaAdminContext, decodeMimirBetaRegistryContext } from '../
 import type { MimirBetaInstruction } from '../beta/types.js';
 import { createSolanaRpc, getAddressDecoder, getAddressEncoder, getAddressFromPublicKey, isAddress, type Address } from '@solana/kit';
 import { decodeMimirTickerClaim } from '../beta/codecs.js';
-import { decodeMimirBetaTicker, mimirV1Token2022MixRefusal } from '../beta/abi.js';
+import { decodeMimirBetaTicker } from '../beta/abi.js';
 import { decodeV1ClassicFeed, decodeV1CompositeFeed } from '../v1/decoders.js';
 import * as K from '../v1/layout/classic.js';
 import { MODE_CHILD_SNAPSHOT } from '../v1/layout/common.js';
@@ -10,12 +10,12 @@ import { getCompiledTransactionMessageDecoder } from '@solana/transaction-messag
 import { MimirError, DEFAULT_RPC, decodePrice, type MimirErrorCode, type Price } from '../easy/price.js';
 import { refreshInstructions } from '../easy/refresh.js';
 import { base64, fromBase64 } from '../beta/bytes.js';
-import { explainMimirBetaTokenRefusal, MimirBetaCollateralRequiredError, MimirBetaError } from '../beta/errors.js';
+import { MimirBetaCollateralRequiredError, MimirBetaError } from '../beta/errors.js';
 import { compileMimirBetaTransactionV1, admitMimirBetaWalletSignedTransactionV1, partiallySignMimirBetaTransactionV1 } from '../beta/transactionV1.js';
 import { createMimirBetaStageReceipt, type MimirBetaExpectedWrite, type MimirBetaPreparedStep, type MimirBetaUnsignedTransaction } from '../beta/review.js';
 import { buildMimirBetaComputeUnitLimitInstruction } from '../beta/liveAbi.js';
 import { isMimirClassicIntervalRecipe, type MimirClassicRowRecipe } from '../beta/live.js';
-import type { MimirBetaEligiblePool, MimirBetaIneligiblePool } from '../beta/discovery.js';
+import type { MimirBetaEligiblePool } from '../beta/discovery.js';
 import { deriveMimirV1ClassicFeedId, findMimirV1AdminConfigPda, findMimirV1AssociatedTokenAddress, findMimirV1ClassicFeedPda, findMimirV1RegistryPda, findMimirV1SourceConfigAddress, findMimirV1TickerClaimPda, mimirV1CompositeRefreshFeeCap, mimirV1PointChild, planMimirV1ChildFirstRefresh } from '../v1/build.js';
 import { mimirV1RefreshComputeUnitLimit } from '../v1/cost.js';
 import { mimirV1SnapshotChildren } from '../v1/composite.js';
@@ -29,7 +29,8 @@ import { confirmSignature, statusOf } from './confirm-signature.js';
 import { admittedRecipes, marketEligible, selectedRecipes } from './recipes.js';
 import type { RecommendRequire } from './recommend.js';
 import { CompositeExistsError, exactSol, InsufficientSolError, ReviewIntentChangedError, UnpriceableFeedError } from './errors.js';
-import { readRentExemptLamports, shortAddress, SOL_QUOTE_MINT, tightComputeUnitLimit, USDC_QUOTE_MINT, venueLabel } from './helpers.js';
+import { candidatePools, describePoolStatus, plannedPools, readRentExemptLamports, SOL_QUOTE_MINT, tightComputeUnitLimit, USDC_QUOTE_MINT, venueLabel, type PoolStatus } from './helpers.js';
+export type { PoolStatus } from './helpers.js';
 import { resolveEligiblePoolsSplit } from './discovery.js';
 import { poolCandidates } from './candidates.js';
 export { transferFeedInstructions } from '../session/transfer.js';
@@ -43,6 +44,11 @@ export type RecipeChoice = { recipe: Recipe; marketEligible: boolean; mimirTrans
 export type PoolChoice = { pool: string; venue: string; recipes: RecipeChoice[] };
 /** Without `pools`, candidates come from the Mimir API (`api`, default) or a bounded scan of the venue programs on `rpc` (`discovery: 'rpc'`). */
 export type FeedArgs = { payer: string; ticker: string; baseMint: string; quote: 'USDC' | 'SOL'; pools?: string[]; recipe?: Recipe | Recipe[];
+  /**
+   * One weight per pool, 1 to 10,000 (the program normalizes them to 10,000 bps). Default: an equal share, or, when that would not publish a
+   * mixed feed, 10,000 for each bounded, sampled or current-point pool and an equal 1/d share for each spot pool (d correlation domains).
+   */
+  weights?: number[];
   rpc?: string; wsUrl?: string; buildSwap?: BuildSwap; api?: string; discovery?: 'api' | 'rpc'; mediaMemoSha?: string; session?: PurchaseSession;
   /** `recipe` is the per-family default (not the caller's): a native default that cannot publish a Fresh first price falls back to spot. */
   autoRecipe?: boolean;
@@ -58,7 +64,14 @@ export type StepKind = 'buy-cola' | 'create+price' | 'create' | 'child-price' | 
 export type PlannedStep = { kind: StepKind; costLamports: bigint; maxRefreshFeeLamports?: bigint };
 /** Ticker tariff in COLA (AdminConfig), burned at CREATE; `totalLamports` excludes it: the buy-cola step buys it with SOL and its review shows the SOL amount. */
 export type Tariff = { tariffColaRaw: bigint; tariffCola: string };
-export type FeedPlan = { kind: 'feed'; args: FeedArgs; feed: string; feedId: string; ticker: string; pools: PoolChoice[]; steps: PlannedStep[];
+/**
+ * The set as the program reads it: distinct exchanges and correlation domains, each pool's weight in bps after the program's normalization,
+ * and the lowest share its bounded, sampled or current-point pools hold over every choice of one pool per domain (a feed mixing them with
+ * spot pools publishes only above 5000 bps).
+ */
+export type PoolMix = { venues: number; domains: number; weightsBps: number[]; qualifiedBps: number };
+/** `poolStatus`: every pool listed or found, eligible or why not; `pools` are the ones the feed uses. */
+export type FeedPlan = { kind: 'feed'; args: FeedArgs; feed: string; feedId: string; ticker: string; pools: PoolChoice[]; mix?: PoolMix; poolStatus?: PoolStatus[]; steps: PlannedStep[];
   prompts: number; totalLamports: bigint; maxRefreshFeeLamports?: bigint; warnings: string[] } & Tariff;
 /** A first price carries its cap. The merged debit already includes the simulated fee. */
 export type StepReview = { debitLamports: bigint; networkFeeLamports: bigint; maxRefreshFeeLamports?: bigint; writes: readonly MimirBetaExpectedWrite[];
@@ -152,7 +165,8 @@ async function limited<T>(send: () => Promise<T>): Promise<T> {
     }
   }
 }
-type Context = { rpc: Rpc; rpcUrl: string; deps: V1CreationDependencies; base: Parameters<typeof prepareV1SimpleFeed>[1]; pools: MimirBetaEligiblePool[]; recipes: Recipe[] };
+type Context = { rpc: Rpc; rpcUrl: string; deps: V1CreationDependencies; base: Parameters<typeof prepareV1SimpleFeed>[1]; pools: MimirBetaEligiblePool[]; recipes: Recipe[];
+  mix: PoolMix; autoWeights?: number[]; statuses: PoolStatus[] };
 
 /** The plan carries no RPC URL (it may hold a key): it stays here, bound to the plan's args. */
 type Endpoints = { rpc?: string; wsUrl?: string; api?: string };
@@ -178,32 +192,19 @@ const rowVectorsOf = (rpcUrl: string): V1CreationDependencies['rowVectors'] => a
   return mimirV1RowVectors(new Connection(rpcUrl, 'confirmed'), rows, memberships, opts);
 };
 
-const EXCLUDED: Record<string, string> = { ACCOUNT_MALFORMED: 'not a pool account Mimir can read', WRONG_OWNER: 'not owned by its venue program', NOT_ACTIVE: 'not active yet',
-  MINT_MISMATCH: 'trades another pair', ZERO_LIQUIDITY: 'no liquidity', DUPLICATE: 'listed twice', CONFIDENCE_EXCEEDS_POLICY: 'bin step above the confidence limit',
-  POOL_INELIGIBLE: "fails Mimir's pool checks for this pair" };
-/** A listed pool discovery refused: short address, venue and reason in words (the app's wording for token refusals). */
-const refusedPool = (pool: string, r?: MimirBetaIneligiblePool) => !r ? `${shortAddress(pool)}: not a pool of a supported venue for this pair`
-  : `${shortAddress(pool)} (${venueLabel(r.family)}): ${explainMimirBetaTokenRefusal(r.exclusionCode, r.exclusionReason)?.replace(/\.?\s*Choose [^.]*\.$/, '') ?? EXCLUDED[r.exclusionCode] ?? r.exclusionCode}`;
-
 /** The RPC alone, no pool discovery: the own-unpriced resume and its first price need nothing else. */
 const lightContext = (args: FeedArgs) => { const rpcUrl = rpcOf(args) ?? DEFAULT_RPC; return { rpc: monotonic(createSolanaRpc(rpcUrl)), rpcUrl }; };
 async function context(args: FeedArgs): Promise<Context> {
   if (!/^[A-Z0-9]{1,12}$/.test(args.ticker)) fail('INVALID_INPUT', 'ticker must be 1-12 of A-Z0-9');
   const rpcUrl = rpcOf(args) ?? DEFAULT_RPC, rpc = monotonic(createSolanaRpc(rpcUrl));
   const quoteMint = args.quote === 'SOL' ? SOL_QUOTE_MINT : USDC_QUOTE_MINT, authority = args.payer as Address;
-  const wanted = (args.pools ?? (await poolCandidates(args.baseMint, args.quote, args.discovery === 'rpc' ? { rpc: rpcUrl } : { ...(endpoints.get(args)?.api ?? args.api ? { api: endpoints.get(args)?.api ?? args.api! } : {}) }).catch((e) => {
-    throw rpcOf(args) && e instanceof MimirError && e.hint.includes('new Mimir({ rpc })') ? new MimirError(e.code, e.message, e.retry, { cause: e, hint: "Retry in a few seconds, or discover pools on your rpc: discovery: 'rpc'." }) : e; })).map((c) => c.pool)) as Address[];
-  if (!wanted.length) fail('NO_POOL', `no eligible pool for ${args.baseMint}/${args.quote}`);
-  let refused: MimirBetaIneligiblePool[] = [];
-  const eligible = await fresh(() => resolveEligiblePoolsSplit(rpc as never, args.baseMint as Address, quoteMint, wanted, refused = []), 10);
-  const pools = args.pools ? eligible : eligible.slice(0, 1);
-  if (args.pools && pools.length !== args.pools.length) {
-    const kept = new Set(pools.map((p) => p.pool)), named = wanted.filter((p) => !kept.has(p)).map((p) => refusedPool(p, refused.find((r) => r.pool === p)));
-    fail(pools.length ? 'INVALID_INPUT' : 'NO_POOL', `${pools.length} of the ${wanted.length} listed pools can price ${args.baseMint}/${args.quote}. Remove ${named.join('; ')}`);
-  }
-  if (!pools.length) fail('NO_POOL', `no eligible pool for ${args.baseMint}/${args.quote}`);
-  const mix = mimirV1Token2022MixRefusal(pools), mixed = mix && pools.find((p) => p.pool === mix.pool)!;
-  if (mix) fail('INVALID_INPUT', `Remove the ${venueLabel(mixed!.family)} pool ${shortAddress(mix.pool)}: ${mix.reason}`);
+  const found = args.pools ? { wanted: args.pools, statuses: [] } : candidatePools(await poolCandidates(args.baseMint, args.quote, args.discovery === 'rpc' ? { rpc: rpcUrl } : { ...(endpoints.get(args)?.api ?? args.api ? { api: endpoints.get(args)?.api ?? args.api! } : {}) }).catch((e) => {
+    throw rpcOf(args) && e instanceof MimirError && e.hint.includes('new Mimir({ rpc })') ? new MimirError(e.code, e.message, e.retry, { cause: e, hint: "Retry in a few seconds, or discover pools on your rpc: discovery: 'rpc'." }) : e; }));
+  if (!found.wanted.length && !found.statuses.length) fail('NO_POOL', `no eligible pool for ${args.baseMint}/${args.quote}`);
+  const statuses: PoolStatus[] = [];
+  const eligible = await fresh(() => { statuses.length = 0; return resolveEligiblePoolsSplit(rpc as never, args.baseMint as Address, quoteMint, found.wanted as Address[], statuses); }, 10);
+  statuses.push(...found.statuses);
+  const usable = plannedPools(eligible, statuses, !!args.pools, `${args.baseMint}/${args.quote}`), pools = args.pools ? usable : usable.slice(0, 1);
   const chosen = selectedRecipes(pools, args.recipe);
   if (chosen.length !== pools.length) fail('INVALID_INPUT', 'Provide one recipe for all pools or one recipe per pool.');
   const bad = chosen.find((r) => INTERVAL.includes(r));
@@ -216,13 +217,19 @@ async function context(args: FeedArgs): Promise<Context> {
       args.spotMeetsRequire = !!scoreRecipes(pools, undefined, scoring);
     }
   }
+  if (args.weights !== undefined && (!Array.isArray(args.weights) || args.weights.length !== pools.length || args.weights.some((w) => !Number.isInteger(w) || w < 1 || w > 10_000))) {
+    fail('INVALID_INPUT', `weights takes one integer from 1 to 10000 per pool, ${pools.length} here`);
+  }
+  const { mimirV1SetWeights, mimirV1SetMix } = await import('./recommend.js');
+  const equal = pools.map(() => Math.ceil(10_000 / pools.length)), auto = args.weights ? null : mimirV1SetWeights(pools, chosen);
+  const autoWeights = auto?.some((w, i) => w !== equal[i]) ? auto : undefined, weights = args.weights ?? autoWeights;
   const recipes = chosen.map((r) => r === 'default' ? null : r as MimirClassicRowRecipe);
   const deps = { deployment: MIMIR_MAINNET_DEPLOYMENT, rpc, rpcUrl, rowVectors: rowVectorsOf(rpcUrl), isTransportError } as unknown as V1CreationDependencies;
   const [ata] = await findMimirV1AssociatedTokenAddress(authority, MIMIR_MAINNET_COLLATERAL_MINT);
   const base = { authority, ticker: args.ticker, baseMint: args.baseMint as Address, quoteMint, pools, policy: MIMIR_MAINNET_CLASSIC_POLICY,
     identity: { asset: authority, agentUri: '' } as never, creatorCollateralTokenAccount: ata, variant: 'new' as const, ...(args.mediaMemoSha ? { mediaMemoSha: args.mediaMemoSha } : {}),
-    ...(recipes.some((r) => r !== null) ? { recipes } : {}), ...(quoteMint === SOL_QUOTE_MINT ? { solConversionSourceConfig: MIMIR_MAINNET_SOL_CONVERSION_SOURCE_CONFIG } : {}) };
-  return { rpc, rpcUrl, deps, base: base as never, pools, recipes: chosen };
+    ...(recipes.some((r) => r !== null) ? { recipes } : {}), ...(weights ? { weights } : {}), ...(quoteMint === SOL_QUOTE_MINT ? { solConversionSourceConfig: MIMIR_MAINNET_SOL_CONVERSION_SOURCE_CONFIG } : {}) };
+  return { rpc, rpcUrl, deps, base: base as never, pools, recipes: chosen, mix: mimirV1SetMix(pools, chosen, weights ?? equal), ...(autoWeights ? { autoWeights } : {}), statuses };
 }
 
 const TOKEN_PROGRAMS = ['TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA', 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb'];
@@ -387,6 +394,8 @@ async function prepareFeedRaw(args: FeedArgs): Promise<FeedPlan> {
   await checkMint(light.rpc, args.baseMint, args.pools);
   const c = await context(args);
   const pools = c.pools.map((p) => ({ pool: p.pool, venue: venueLabel(p.family), recipes: recipesOf(p, c.pools.length) }));
+  const unused = args.pools ? c.statuses.filter((s) => s.status !== 'eligible').map((s) => `not used: ${describePoolStatus(s)}`) : [];
+  const mixed = [...unused, ...c.autoWeights ? [`weights ${c.autoWeights.join(', ')}: the bounded, sampled or current-point pools hold at least ${c.mix.qualifiedBps} bps, above the 5000 bps Mimir needs to publish a mixed feed`] : []];
   const chosen = c.recipes, auto = (args.recipe === undefined || !!args.autoRecipe) && chosen.includes('native-bounded');
   const facts = await fundingFacts(c).catch(async (e: unknown) => {
     if (!nativeFallback(args, chosen, e)) throw e;
@@ -398,17 +407,17 @@ async function prepareFeedRaw(args: FeedArgs): Promise<FeedPlan> {
   if (!(facts instanceof MimirBetaCollateralRequiredError)) {
     const next = facts.next ?? fail('PLAN_STALE', `${args.ticker} is already created`);
     const steps = creationSteps(debitOf(await exactFee(c.rpc, next.transaction), next, args.payer), next.review.firstPrice ? 0n : firstPrice, !!next.review.firstPrice);
-    return { kind: 'feed', args: planArgs(args, { pools: c.pools.map((p) => p.pool), recipe: chosen, ...(auto ? { autoRecipe: true } : {}) }), feed: facts.plan.feed, feedId: facts.plan.feedId, ticker: args.ticker, pools, steps,
-      prompts: steps.length, totalLamports: steps.reduce((s, x) => s + x.costLamports, 0n), maxRefreshFeeLamports, warnings: next.review.firstPrice ? [] : [FIRST_PRICE_ESTIMATE], ...NO_TARIFF };
+    return { kind: 'feed', args: planArgs(args, { pools: c.pools.map((p) => p.pool), recipe: chosen, ...(auto ? { autoRecipe: true } : {}) }), feed: facts.plan.feed, feedId: facts.plan.feedId, ticker: args.ticker, pools, mix: c.mix, poolStatus: c.statuses, steps,
+      prompts: steps.length, totalLamports: steps.reduce((s, x) => s + x.costLamports, 0n), maxRefreshFeeLamports, warnings: [...mixed, ...next.review.firstPrice ? [] : [FIRST_PRICE_ESTIMATE]], ...NO_TARIFF };
   }
   const feedId = facts.feedId!, [feed] = await findMimirV1ClassicFeedPda(MIMIR_MAINNET_DEPLOYMENT.mimirProgramId, feedId);
   const ataRent = facts.accountMissing ? await readRentExemptLamports(c.rpc as never, 165n) : 0n;
   const steps: PlannedStep[] = [{ kind: 'buy-cola', costLamports: networkFee(49_000) + ataRent },
     { kind: 'create+price', costLamports: (facts.fundingCosts?.totalLamports ?? 0n) + firstPrice }];
-  const warnings = [...pools.flatMap((p, i) => p.recipes.find((r) => r.recipe === chosen[i])?.marketEligible ? []
+  const warnings = [...mixed, ...pools.flatMap((p, i) => p.recipes.find((r) => r.recipe === chosen[i])?.marketEligible ? []
       : [`${p.venue} ${p.pool}: ${chosen[i]} is not market-eligible (a 1-pool spot feed); native-bounded is, but may pause on a sharp jump`]),
     'totalLamports excludes the ticker tariff (tariffCola); the buy-cola review shows its SOL amount', FIRST_PRICE_ESTIMATE];
-  return { kind: 'feed', args: planArgs(args, { pools: c.pools.map((p) => p.pool), recipe: chosen, ...(auto ? { autoRecipe: true } : {}) }), feed, feedId, ticker: args.ticker, pools, steps,
+  return { kind: 'feed', args: planArgs(args, { pools: c.pools.map((p) => p.pool), recipe: chosen, ...(auto ? { autoRecipe: true } : {}) }), feed, feedId, ticker: args.ticker, pools, mix: c.mix, poolStatus: c.statuses, steps,
     prompts: steps.length, totalLamports: steps.reduce((s, x) => s + x.costLamports, 0n), maxRefreshFeeLamports, warnings, ...tariffOf(facts) };
 }
 

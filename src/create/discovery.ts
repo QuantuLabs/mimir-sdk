@@ -6,6 +6,7 @@ import { isMimirBetaCohortNotConverged } from '../chunkedAccounts.js';
 import { MimirBetaError } from '../beta/errors.js';
 import { MimirError } from '../easy/error.js';
 import { MIMIR_MAINNET_EVIDENCE_TTL_SLOTS, MIMIR_MAINNET_MAX_SCAN_RESULTS_PER_FAMILY } from './policy.js';
+import { excludedPoolStatus, RPC_READ_FAILED, venueLabel, type PoolStatus } from './helpers.js';
 
 type Rpc = { getMultipleAccounts(xs: readonly Address[], c: object): { send(): Promise<{ context: { slot: bigint }; value: readonly unknown[] }> };
   getAccountInfo(x: Address, c: object): { send(): Promise<{ context: { slot: bigint }; value: unknown }> } };
@@ -25,8 +26,8 @@ const skew = <T>(p: Promise<T>) => p.catch((e) => {
 });
 
 /** The SDK's own eligibility (captured layouts, read plans, evidence) over the given pool addresses, read from `rpc`. */
-/** The listed pools that can price `baseMint`/`quoteMint`, in list order; `refused` collects the listed pools discovery excludes, with their reason. */
-export async function resolveEligiblePools(rpc: Rpc, baseMint: Address, quoteMint: Address, pools: readonly Address[], refused?: MimirBetaIneligiblePool[]): Promise<MimirBetaEligiblePool[]> {
+/** The listed pools that can price `baseMint`/`quoteMint`, in list order; `statuses` gets one entry per listed pool: eligible, or why not. */
+export async function resolveEligiblePools(rpc: Rpc, baseMint: Address, quoteMint: Address, pools: readonly Address[], statuses?: PoolStatus[]): Promise<MimirBetaEligiblePool[]> {
   const descriptors = mimirBetaCaptureScanDescriptors('mainnet-beta');
   const families = [...new Set(descriptors.map((d) => d.family))];
   const scanned = (await skew(accounts(rpc, pools))).accounts;
@@ -49,20 +50,38 @@ export async function resolveEligiblePools(rpc: Rpc, baseMint: Address, quoteMin
     } });
   const result = await discovery.searchSpotPools({ baseMint, quoteMint, query: '', maxPools: 5 });
   const eligible = result.pools.filter((p): p is MimirBetaEligiblePool => p.eligibility === 'eligible');
-  refused?.push(...result.pools.filter((p): p is MimirBetaIneligiblePool => p.eligibility === 'ineligible' && pools.includes(p.pool)));
+  statuses?.push(...pools.map((x): PoolStatus => {
+    const found = result.pools.find((p) => p.pool === x);
+    return !found ? { pool: x, venue: null, status: 'refused', reason: NOT_A_POOL }
+      : found.eligibility === 'eligible' ? { pool: x, venue: venueLabel(found.family), status: 'eligible' } : excludedPoolStatus(found as MimirBetaIneligiblePool);
+  }));
   return pools.flatMap((x) => eligible.filter((p) => p.pool === x));
 }
 
-/** `resolveEligiblePools` in chunks of 4; a refused chunk (one missing account) splits in halves down to single pools, so one bad pool never hides the others. */
-export async function resolveEligiblePoolsSplit(rpc: Rpc, baseMint: Address, quoteMint: Address, pools: readonly Address[], refused?: MimirBetaIneligiblePool[]): Promise<MimirBetaEligiblePool[]> {
+const NOT_A_POOL = 'not a pool of a supported venue for this pair';
+
+/**
+ * `resolveEligiblePools` in chunks of 4; a refused chunk splits in halves down to single pools, so one bad pool never hides the others.
+ * `statuses` gets one entry per pool, in list order; a pool whose read failed alone is `unavailable` (RPC) or `refused` (why, in words).
+ */
+export async function resolveEligiblePoolsSplit(rpc: Rpc, baseMint: Address, quoteMint: Address, pools: readonly Address[], statuses?: PoolStatus[]): Promise<MimirBetaEligiblePool[]> {
+  const found: PoolStatus[] = [];
   const run = async (chunk: readonly Address[]): Promise<MimirBetaEligiblePool[]> => {
-    try { return await resolveEligiblePools(rpc, baseMint, quoteMint, chunk, refused); } catch (e) {
+    const local: PoolStatus[] = [];
+    try { const out = await resolveEligiblePools(rpc, baseMint, quoteMint, chunk, local); found.push(...local); return out; } catch (e) {
       if (e instanceof MimirError) throw e;
-      if (chunk.length === 1) { if (/Minimum context slot|context regressed|RPC_CONTEXT_MISMATCH|fetch failed|HTTP error|Too many requests|ECONN|ETIMEDOUT/i.test(String((e as Error)?.message))) throw e; return []; }
+      if (chunk.length === 1) {
+        const message = String((e as Error)?.message), rpcFailed = /Minimum context slot|context regressed|RPC_CONTEXT_MISMATCH|fetch failed|HTTP error|Too many requests|ECONN|ETIMEDOUT/i.test(message);
+        found.push({ pool: chunk[0]!, venue: null, status: rpcFailed ? 'unavailable' : 'refused',
+          reason: rpcFailed ? `${RPC_READ_FAILED} (${message})` : e instanceof MimirBetaError && e.code === 'NO_ELIGIBLE_POOLS' ? NOT_A_POOL : message.replace(/^[A-Z0-9_]+:/, '') });
+        return [];
+      }
       const half = chunk.length >> 1;
       return [...await run(chunk.slice(0, half)), ...await run(chunk.slice(half))];
     }
   };
   const chunks = Array.from({ length: Math.ceil(pools.length / 4) }, (_, i) => pools.slice(i * 4, i * 4 + 4));
-  return (await Promise.all(chunks.map(run))).flat();
+  const out = (await Promise.all(chunks.map(run))).flat();
+  statuses?.push(...pools.map((x) => found.find((s) => s.pool === x)!));
+  return out;
 }

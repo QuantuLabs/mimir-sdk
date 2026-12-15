@@ -102,7 +102,9 @@ export class MimirBetaCallerPrefixError extends MimirBetaError {
 }
 brand("@quantulabs/mimir-sdk/beta:MimirBetaCallerPrefixError", MimirBetaCallerPrefixError);
 
-export type MimirBetaIneligibleReason = "PUMPSWAP_POOL_BASE_SUPPLY_ZERO" | Readonly<{ kind: "TOKEN_2022_FAMILY_UNSUPPORTED"; family: string }>;
+export type MimirBetaIneligibleReason = "PUMPSWAP_POOL_BASE_SUPPLY_ZERO" | Readonly<{ kind: "TOKEN_2022_FAMILY_UNSUPPORTED"; family: string }>
+  /** Passes with time: paused, not open yet, no depth now; `detail` in words. */
+  | Readonly<{ kind: "UNAVAILABLE_NOW"; detail: string }>;
 
 /** Pool refused by a named capture policy, so search can keep the reason on the ineligible entry. */
 export class MimirBetaPoolIneligibleError extends MimirBetaError {

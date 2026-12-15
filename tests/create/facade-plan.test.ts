@@ -147,38 +147,32 @@ const wallet = { ...account(new Uint8Array(0)), owner: '111111111111111111111111
 assert.deepEqual([await mintCase('not-a-mint', []), await mintCase(payer, [wallet, mintOnly]), await mintCase(other, [mintOnly, mintOnly])], ['INVALID_INPUT', 'NOT_FOUND', 'NOT_FOUND']);
 console.log('create facade mint typed before pools: ok');
 
-// Listed pools that discovery refuses are named with venue and reason; INVALID_INPUT while one is eligible, NO_POOL when none is.
+// Every listed pool keeps its status: the refused ones are reported with venue and reason while the others are planned (a Token-2022 set
+// sets aside the venue the program does not read for it); NO_POOL, naming every pool, only when none is left. Never PROGRAM_ABI_MISMATCH.
 {
   const listed = ['CNTPTpytHK9txrsPCvaEnc3PoN9ZVWDDcSnFSZZonMue', 'FeRhUAxoURTqJDC5XhW7dHmRr38skVyXMGcuptLBWNaD', 'FnzKY6x7entQ1eR3D225dQyT7ybfka4PskBMQhb8L3CC'];
-  let kept: unknown[] = [];
-  split = async (_r: never, _b: never, _q: never, _pools: never, refused: unknown[]) => {
-    refused.push({ eligibility: 'ineligible', family: 'orca-whirlpool', pool: listed[0], exclusionCode: 'TOKEN_PROGRAM_PAIR_UNSUPPORTED' },
-      { eligibility: 'ineligible', family: 'meteora-damm-v2', pool: listed[1], exclusionCode: 'POOL_INELIGIBLE', exclusionReason: { kind: 'TOKEN_2022_FAMILY_UNSUPPORTED', family: 'meteora-damm-v2' } });
+  const T22 = 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb', t22 = { tokenProgramId: T22, token2022Mint: other };
+  const capture = { pool: listed[1], venue: 'Meteora DAMM v2', status: 'refused', reason: 'Mimir reads Token-2022 tokens only from Raydium CLMM, Meteora DLMM and PumpSwap pools' };
+  let kept: { pool: string; family: string }[] = [];
+  split = async (_r: never, _b: never, _q: never, _pools: never, statuses: unknown[]) => {
+    statuses.push(...listed.map((pool) => pool === listed[1] ? capture : kept.find((p) => p.pool === pool) ? { pool, venue: null, status: 'eligible' }
+      : { pool, venue: null, status: 'refused', reason: 'not a pool of a supported venue for this pair' }));
     return kept;
   };
   globalThis.fetch = (async (_u: unknown, init: { body: string }) => JSON.parse(init.body).method === 'getMultipleAccounts' ? mintRead(init.body)
-    : Response.json({ jsonrpc: '2.0', id: JSON.parse(init.body).id, result: { context: { slot: 1 }, value: null } })) as never;
-  const refusal = (n: number) => `${n} of the 3 listed pools can price ${other}/USDC. Remove CNTP…nMue (Orca Whirlpool): This pool's token settings aren't supported for pricing; `
-    + `FeRh…WNaD (Meteora DAMM v2): Meteora DAMM v2 does not support Token-2022 pricing${n ? '' : '; FnzK…L3CC: not a pool of a supported venue for this pair'}`;
+    : Response.json({ jsonrpc: '2.0', id: JSON.parse(init.body).id, result: { context: { slot: 1 }, value: JSON.parse(init.body).method === 'getFeeForMessage' ? 5000 : null } })) as never;
   const listedPlan = () => prepareFeed({ payer, ticker: 'ABC', baseMint: other, quote: 'USDC', pools: listed, rpc: 'http://127.0.0.1:1' }).catch((e) => e);
-  kept = [{ pool: listed[2], family: 'pumpswap', creation: { adapterType: 6, adapterVersion: 0 } }];
+  kept = [{ pool: listed[0], family: 'orca-whirlpool', baseMint: other, creation: { adapterType: 0, adapterVersion: 1, ...t22 } },
+    { pool: listed[2], family: 'pumpswap', baseMint: other, creation: { adapterType: 6, adapterVersion: 1, ...t22 } }] as never;
   const some = await listedPlan();
-  assert.deepEqual([some.code, some.retry, some.message, some.hint], ['INVALID_INPUT', 'never', refusal(1), `Fix this input: ${refusal(1)}.`]);
+  const orca = 'not used: CNTP…nMue (Orca Whirlpool): Mimir reads Token-2022 tokens only from Raydium CLMM, Meteora DLMM and PumpSwap pools';
+  assert.deepEqual([some.pools.map((p: { pool: string }) => p.pool), some.poolStatus.map((x: { status: string }) => x.status), some.warnings.slice(0, 2)],
+    [[listed[2]], ['refused', 'refused', 'eligible'], [orca, `not used: FeRh…WNaD (Meteora DAMM v2): ${capture.reason}`]]);
+  assert.deepEqual(some.args.pools, [listed[2]], 'the plan binds the pools it uses');
   kept = [];
   const none = await listedPlan();
-  assert.deepEqual([none.code, none.message], ['NO_POOL', refusal(0)]);
+  assert.deepEqual([none.code, none.message], ['NO_POOL', `no pool can price ${other}/USDC: CNTP…nMue: not a pool of a supported venue for this pair; `
+    + `FeRh…WNaD (Meteora DAMM v2): ${capture.reason}; FnzK…L3CC: not a pool of a supported venue for this pair`]);
   globalThis.fetch = fetched; split = eligible;
 }
-console.log('create facade refused pools named: ok');
-
-// A Token-2022 venue mix the V1 program refuses is an input error at selection, naming the pool to remove; never PROGRAM_ABI_MISMATCH.
-{
-  const pump = 'FnzKY6x7entQ1eR3D225dQyT7ybfka4PskBMQhb8L3CC', clmm = '74UCGDNEXVH26DWfswmFbVDZA7VG9Dp7yYP2CG4F76DN';
-  split = async () => [{ pool: pump, family: 'pumpswap', creation: { adapterType: 6, adapterVersion: 1 } }, { pool: clmm, family: 'raydium-clmm', creation: { adapterType: 1, adapterVersion: 1 } }];
-  globalThis.fetch = (async (_u: unknown, init: { body: string }) => JSON.parse(init.body).method === 'getMultipleAccounts' ? mintRead(init.body)
-    : Response.json({ jsonrpc: '2.0', id: JSON.parse(init.body).id, result: { context: { slot: 1 }, value: null } })) as never;
-  const mixed = await prepareFeed({ payer, ticker: 'ABC', baseMint: other, quote: 'USDC', pools: [pump, clmm], rpc: 'http://127.0.0.1:1' }).catch((e) => e);
-  globalThis.fetch = fetched; split = eligible;
-  assert.deepEqual([mixed.code, mixed.message], ['INVALID_INPUT', 'Remove the Raydium CLMM pool 74UC…76DN: Token-2022 PumpSwap pools mix only with Meteora DLMM pools']);
-}
-console.log('create facade Token-2022 mix refused at selection: ok');
+console.log('create facade listed pools keep their status: ok');

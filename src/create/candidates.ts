@@ -4,7 +4,8 @@ import { api, type PoolItem } from "../api/client.js";
 import { mimirBetaCaptureScanDescriptors } from "../beta/capture.js";
 import { SOL_QUOTE_MINT, USDC_QUOTE_MINT } from "./helpers.js";
 
-export type PoolCandidate = PoolItem;
+/** `status`: found but not to check: `not-shown` beyond the 8 pools (4 per exchange) a scan checks, `unavailable` without a quote reserve now. */
+export type PoolCandidate = PoolItem & { status?: "not-shown" | "unavailable" };
 export type CandidateSource = { api?: string; rpc?: string; fetch?: typeof fetch };
 
 const TTL_MS = 60_000, MAX_ENTRIES = 64, PER_VENUE = 4, MAX_RESPONSE_BYTES = 2_000_000;
@@ -43,15 +44,18 @@ async function scan(rpc: string, mint: string, quote: "USDC" | "SOL"): Promise<P
     const r = await rpcCall<{ value: ({ data: [string, string] } | null)[] }>(rpc, "getMultipleAccounts", [chunk, { encoding: "base64", commitment: "confirmed", dataSlice: { offset: 64, length: 8 } }]);
     r.value.forEach((a, j) => { const d = a ? fromB64(a.data[0]) : null; if (d?.length === 8) reserves.set(chunk[j]!, new DataView(d.buffer, d.byteOffset).getBigUint64(0, true)); });
   }
-  const ranked = hits.filter((h, i) => hits.findIndex((x) => x.pool === h.pool) === i).map((h) => ({ pool: h.pool, venue: h.family, programId: h.programId,
-    quoteReserveRaw: reserves.get(h.vault) ?? 0n })).filter((h) => h.quoteReserveRaw > 0n)
-    .sort((a, b) => (b.quoteReserveRaw > a.quoteReserveRaw ? 1 : b.quoteReserveRaw < a.quoteReserveRaw ? -1 : 0));
+  const found = hits.filter((h, i) => hits.findIndex((x) => x.pool === h.pool) === i).map((h) => ({ pool: h.pool, venue: h.family, programId: h.programId,
+    quoteReserveRaw: reserves.get(h.vault) ?? 0n }));
+  const ranked = found.filter((h) => h.quoteReserveRaw > 0n).sort((a, b) => (b.quoteReserveRaw > a.quoteReserveRaw ? 1 : b.quoteReserveRaw < a.quoteReserveRaw ? -1 : 0));
   const perVenue = new Map<string, number>();
-  return ranked.filter((h) => { const n = perVenue.get(h.venue) ?? 0; perVenue.set(h.venue, n + 1); return n < PER_VENUE; }).slice(0, 8);
+  const shown = ranked.filter((h) => { const n = perVenue.get(h.venue) ?? 0; perVenue.set(h.venue, n + 1); return n < PER_VENUE; }).slice(0, 8);
+  return [...shown, ...ranked.filter((h) => !shown.includes(h)).map((h) => ({ ...h, status: "not-shown" as const })),
+    ...found.filter((h) => h.quoteReserveRaw === 0n).map((h) => ({ ...h, status: "unavailable" as const }))];
 }
 
 /**
- * Candidate pools of `mint` against one quote, deepest quote reserve first, at most 8 (≤ 4 per venue). Untrusted hints: every pool is
+ * Candidate pools of `mint` against one quote, deepest quote reserve first, at most 8 (≤ 4 per venue) without a `status`; an RPC scan also
+ * returns the pools past that limit (`not-shown`) and those without a quote reserve now (`unavailable`). Untrusted hints: every pool is
  * checked on chain before use. `rpc` scans the venue programs on your RPC (15 `getProgramAccounts` plus 1–3 reserve reads); else the
  * Mimir API. Cached 60 s per (mint, quote, source), in-flight calls shared.
  */

@@ -454,6 +454,12 @@ function fail(message: string, account?: Address): never {
   return betaError("POOL_INELIGIBLE", message, account);
 }
 
+function unavailable(detail: string, message: string, account?: Address): never {
+  throw new MimirBetaPoolIneligibleError({ kind: "UNAVAILABLE_NOW", detail }, message, account);
+}
+
+const opensAt = (unix: bigint) => `opens at ${new Date(Number(unix) * 1_000).toISOString()}`;
+
 function checkedAddress(value: Address, label: string): Address {
   try { return address(value); }
   catch { return betaError("INVALID_ARGUMENT", `${label} is not a canonical address`); }
@@ -568,7 +574,7 @@ function decodeVault(account: CapacityAccount, expected: Address, mint: Address,
     fail("invalid classic SPL vault", account.address);
   }
   const amount = u64(data, 64);
-  if (amount === 0n && data[108] === 1 && !allowZero) fail("zero vault reserve", account.address);
+  if (amount === 0n && data[108] === 1 && !allowZero) unavailable("no liquidity now", "zero vault reserve", account.address);
   return amount;
 }
 
@@ -688,18 +694,18 @@ function validatePrimaryEligibility(
     const status = descriptor.status.acceptedU64 ? u64(data, descriptor.status.offset) : data[descriptor.status.offset]!;
     if (descriptor.status.acceptedU64 ? !descriptor.status.acceptedU64.includes(status as bigint) :
       descriptor.status.disabledMask === undefined ? status !== descriptor.status.enabled : ((status as number) & descriptor.status.disabledMask) !== 0) {
-      fail("pool is not active", pool);
+      unavailable("paused or not active now", "pool is not active", pool);
     }
   }
   if (descriptor.activation) {
     const point = u64(data, descriptor.activation.offset);
     if (descriptor.activation.typeOffset === undefined) {
-      if (point > context.observedUnixTimestamp) fail("pool open time is in the future", pool);
+      if (point > context.observedUnixTimestamp) unavailable(opensAt(point), "pool open time is in the future", pool);
     } else {
       const kind = data[descriptor.activation.typeOffset]!;
-      if ((kind === descriptor.activation.slotType && point > context.observedSlot) ||
-          (kind === descriptor.activation.timestampType && point > context.observedUnixTimestamp) ||
-          (kind !== descriptor.activation.slotType && kind !== descriptor.activation.timestampType)) fail("pool activation is invalid", pool);
+      if (kind === descriptor.activation.slotType && point > context.observedSlot) unavailable(`opens at slot ${point}`, "pool activation is invalid", pool);
+      if (kind === descriptor.activation.timestampType && point > context.observedUnixTimestamp) unavailable(opensAt(point), "pool activation is invalid", pool);
+      if (kind !== descriptor.activation.slotType && kind !== descriptor.activation.timestampType) fail("pool activation is invalid", pool);
     }
   }
 }
@@ -1000,7 +1006,7 @@ export function mimirOrcaAdmissionOracle(oracle: MimirBetaCapturedAccount | null
   const data = requireEnvelope({ ...oracle, role: "orca-oracle" }, expected, program, 254);
   requireDiscriminator(data, Uint8Array.of(139, 194, 131, 179, 140, 179, 229, 244), expected);
   if (key(data, 8) !== pool) betaError("ACCOUNT_MALFORMED", "Orca Oracle whirlpool mismatch", expected);
-  if (u64(data, 40) > nowUnix) fail("Orca adaptive pool trading is not enabled yet (future trade_enable_timestamp)", pool);
+  if (u64(data, 40) > nowUnix) unavailable(`trading ${opensAt(u64(data, 40))}`, "Orca adaptive pool trading is not enabled yet (future trade_enable_timestamp)", pool);
 }
 
 async function decodeOrca(
@@ -1420,7 +1426,7 @@ async function decodeMeteoraDlmm(
   const xQuote = !baseIsA ? x : routeableLegacy ? assertU128(x * rawPrice / Q64)
     : baseNativeToQuoteNative(x, normalized, baseDecimals, quoteDecimals);
   const depth = min(xQuote, yQuote);
-  if (depth <= 0n && conditions === 0) { if (!existingRow) fail("zero DLMM depth", pool); conditions = MIMIR_COND.DEPTH_BELOW_FLOOR; }
+  if (depth <= 0n && conditions === 0) { if (!existingRow) unavailable("no depth now", "zero DLMM depth", pool); conditions = MIMIR_COND.DEPTH_BELOW_FLOOR; }
   return { authority: pool, depth, rawQuotePerBaseX64: rawQuotePerBaseX64(rawPrice, baseIsA), conditions };
 }
 
@@ -1697,7 +1703,7 @@ export async function decodeMimirBetaCaptureCandidate(input: MimirBetaCaptureCan
     conditions |= MIMIR_COND.DEPTH_BELOW_FLOOR;
   }
   if (conditions === 0 && (minLiquidityNative <= 0n || depth <= 0n)) {
-    if (!existingRow) fail("zero capacity metric", pool);
+    if (!existingRow) unavailable("no depth now", "zero capacity metric", pool);
     conditions = MIMIR_COND.DEPTH_BELOW_FLOOR;
   }
   if (roles.size !== actualPlan.allAddresses.length) {

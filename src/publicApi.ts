@@ -80,9 +80,9 @@ export { DEFAULT_API } from "./easy/price.js";
 export { mergeFreshPrice } from "./easy/refresh.js";
 export { planFeed, prepareFeed, prepareFeedStep, prepareStep, planComposite, prepareCompositeStep, prepareComposite, createComposite, jupiterSwapBuild, keyPairSigner,
   createFeed } from "./create/index.js";
-export type { CompositeArgs, CompositeComponent, CompositePlan, CreateOptions, FeedArgs, FeedPlan, FeedReceipt, PlannedStep, PoolChoice, Recipe, RecipeChoice, SignStep, StepEvent,
+export type { CompositeArgs, CompositeComponent, CompositePlan, CreateOptions, FeedArgs, FeedPlan, FeedReceipt, PlannedStep, PoolChoice, PoolMix, PoolStatus, Recipe, RecipeChoice, SignStep, StepEvent,
   StepKind, StepReview, StepToSign, Tariff } from "./create/facade.js";
-export { recommend, autoChoice, scoreInput, mimirV1SetPrices } from "./create/recommend.js";
+export { recommend, autoChoice, scoreInput, mimirV1SetPrices, mimirV1SetWeights } from "./create/recommend.js";
 export { mimirV1Token2022MixRefusal } from "./beta/abi.js";
 export type { Recommendation, RecommendRequire, ScoredPool } from "./create/recommend.js";
 export { poolCandidates } from "./create/candidates.js";
