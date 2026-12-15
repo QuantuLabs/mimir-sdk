@@ -117,12 +117,13 @@ const quality = (children: readonly V1ClassicFeed[], pool = poolBytes) => mimirV
 {
   const q = 1n << 64n; const id = (f: V1ClassicFeed) => bytesAddress(f.feedId);
   const sc = async (f: V1ClassicFeed) => (await findMimirV1SourceConfigAddress(program, id(f), 0))[0];
+  const canonical = { ...solFeed, feedId: bytes(await deriveMimirV1ClassicFeedId(MIMIR_V1_NATIVE_MINT, USDC, 0)) };
   const components = [{ feedId: id(solFeed), sourceConfig: await sc(solFeed), quantityX64: q }, { feedId: id(solQuoted), sourceConfig: await sc(solQuoted), quantityX64: q }];
-  const got = await deriveMimirV1CompositeFeedIdFromFeeds({ programId: program, creator: key(10), quoteMint: USDC, priceExponent: -8,
-    children: [solFeed, solQuoted].map((feed) => ({ feed, quantityX64: q })), solFeed });
-  assert.equal(got, await deriveMimirV1CompositeFeedId({ creator: key(10), quoteMint: USDC, priceExponent: -8, components, solConversionSourceConfig: await sc(solFeed) }));
+  const args = { programId: program, creator: key(10), quoteMint: USDC, priceExponent: -8, children: [solFeed, solQuoted].map((feed) => ({ feed, quantityX64: q })) };
+  const got = await deriveMimirV1CompositeFeedIdFromFeeds({ ...args, solFeed: canonical });
+  assert.equal(got, await deriveMimirV1CompositeFeedId({ creator: key(10), quoteMint: USDC, priceExponent: -8, components, solConversionSourceConfig: await sc(canonical) }));
   assert.notEqual(got, await deriveMimirV1CompositeFeedId({ creator: key(10), quoteMint: USDC, priceExponent: -8, components }));
-  await assert.rejects(deriveMimirV1CompositeFeedIdFromFeeds({ programId: program, creator: key(10), quoteMint: USDC, priceExponent: -8,
-    children: [solFeed, solQuoted].map((feed) => ({ feed, quantityX64: q })) }), /needs the SOL feed/);
+  await assert.rejects(deriveMimirV1CompositeFeedIdFromFeeds(args), /needs the SOL feed/);
+  await assert.rejects(deriveMimirV1CompositeFeedIdFromFeeds({ ...args, solFeed }), /variant-0 SOL/);
 }
 console.log("v1 composite converter: N2S1 6,033 B, N5S1 9,960 B, byte-exact");

@@ -58,8 +58,8 @@ export async function mimirV1CompositeParamRows(a: Readonly<{
 
 /**
  * Composite feed_id from the decoded children: components at their R-08 SourceConfig addresses (`["child_snapshot", feed]` for the
- * children `mimirV1SnapshotChildren` names); with a SOL-quoted child the converter source (the SOL feed's row-0 SourceConfig address)
- * is part of the identity, as on chain.
+ * children `mimirV1SnapshotChildren` names); with a SOL-quoted child the converter source (row-0 SourceConfig address of the SOL feed,
+ * the variant-0 SOL/quote Classic) is part of the identity, as on chain.
  */
 export async function deriveMimirV1CompositeFeedIdFromFeeds(a: Readonly<{
   programId: Address; creator: Address; quoteMint: Address; priceExponent: number;
@@ -69,9 +69,12 @@ export async function deriveMimirV1CompositeFeedIdFromFeeds(a: Readonly<{
   const snapshot = mimirV1SnapshotChildren(a.children.map((c) => c.feed));
   const components = await Promise.all(a.children.map(async (c, i) => ({ feedId: id(c.feed), quantityX64: c.quantityX64, sourceConfig: (snapshot[i]
     ? await findMimirV1ChildSnapshotSourceConfig(a.programId, c.feed.selfAddress) : await findMimirV1SourceConfigAddress(a.programId, id(c.feed), 0))[0] })));
-  const converter = a.children.some((c, i) => (snapshot[i] ? mint(c.feed.definition.feedImage, K.CFG_OFFSET_QUOTE_MINT) : rowQuote(c.feed)) !== a.quoteMint)
-    ? (await findMimirV1SourceConfigAddress(a.programId, id(a.solFeed ?? betaError("INVALID_ARGUMENT", "a SOL-quoted V1 composite child needs the SOL feed")), 0))[0]
-    : undefined;
+  const sol = a.children.some((c, i) => (snapshot[i] ? mint(c.feed.definition.feedImage, K.CFG_OFFSET_QUOTE_MINT) : rowQuote(c.feed)) !== a.quoteMint)
+    ? a.solFeed ?? betaError("INVALID_ARGUMENT", "a SOL-quoted V1 composite child needs the SOL feed") : undefined;
+  if (sol && id(sol) !== await deriveMimirV1ClassicFeedId(MIMIR_V1_NATIVE_MINT, a.quoteMint, 0)) {
+    betaError("INVALID_ARGUMENT", "V1 SOL feed must be the variant-0 SOL/composite-quote Classic", sol.selfAddress);
+  }
+  const converter = sol && (await findMimirV1SourceConfigAddress(a.programId, id(sol), 0))[0];
   return deriveMimirV1CompositeFeedId({ creator: a.creator, quoteMint: a.quoteMint, priceExponent: a.priceExponent, components,
     ...(converter ? { solConversionSourceConfig: converter } : {}) });
 }

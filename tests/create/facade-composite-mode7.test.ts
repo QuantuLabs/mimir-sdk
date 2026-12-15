@@ -50,9 +50,10 @@ const accounts = new Map<string, Uint8Array>(Object.values(feeds).map((f, i) => 
 for (const [t, f] of Object.entries(feeds)) accounts.set((await findMimirV1TickerClaimPda(program, t))[0], claimOf(f));
 const wire = (data?: Uint8Array) => data ? { owner: program, executable: false, lamports: 1, rentEpoch: 0, space: data.length, data: [Buffer.from(data).toString('base64'), 'base64'] } : null;
 const methods: string[] = [];
+let simErr: unknown = null;
 globalThis.fetch = (async (_u: unknown, init: { body: string }) => { const { id, method, params } = JSON.parse(init.body); methods.push(method);
   const value = method === 'getFeeForMessage' ? 5000 : method === 'getLatestBlockhash' ? { blockhash: '11111111111111111111111111111111', lastValidBlockHeight: 99 }
-    : method === 'simulateTransaction' ? { err: null, unitsConsumed: 1000, accounts: (params[1].accounts?.addresses ?? []).map((a: string) => wire(accounts.get(a) ?? new Uint8Array(8))) }
+    : method === 'simulateTransaction' ? { err: simErr, unitsConsumed: 1000, accounts: (params[1].accounts?.addresses ?? []).map((a: string) => wire(accounts.get(a) ?? new Uint8Array(8))) }
     : method === 'getMultipleAccounts' ? params[0].map((a: string) => wire(accounts.get(a))) : wire(accounts.get(params[0]));
   return Response.json({ jsonrpc: '2.0', id, result: { context: { slot: 1 }, value } }); }) as never;
 const args = { payer, ticker: 'MYIDX', quote: 'USDC' as const, rpc: 'http://127.0.0.1:1/',
@@ -118,6 +119,17 @@ await assert.rejects(planComposite(args), (e: { code?: string; message: string }
 assert.ok(!methods.includes('sendTransaction'));
 confidence = 50;
 console.log('mode-7 snapshot interval refused: ok');
+
+// A payer without SOL: no component refresh can be simulated, the plan is unchecked and prepares no paid step.
+simErr = 'AccountNotFound';
+{
+  const p = await planComposite(args);
+  assert.deepEqual([p.unchecked, p.steps.slice(0, 2).map((s) => s.kind)], [true, ['buy-cola', 'create']]);
+  for (const i of [0, 1]) await assert.rejects(prepareComposite(p, i), (e: { code?: string; message: string }) => e.code === 'PLAN_STALE' && /plan again/.test(e.message));
+}
+simErr = null;
+assert.equal((await planComposite(args)).unchecked, undefined);
+console.log('mode-7 unchecked plan refused before any paid step: ok');
 
 // runPlan: a child-price step lands at `confirmed` (the index must follow within K slots), every other step at `finalized`.
 {

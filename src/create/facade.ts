@@ -718,7 +718,9 @@ export type CompositeArgs = { payer: string; ticker: string; components: Composi
 export type CompositePlan = { kind: 'composite'; args: CompositeArgs; feed: string; feedId: string; ticker: string;
   /** `snapshot`: a classic read through its published snapshot (`mimirV1SnapshotChildren`); others embed their one row. */
   components: { feed: string; feedId: string; ticker: string; quantityX64: bigint; snapshot?: true }[]; steps: PlannedStep[]; prompts: number; totalLamports: bigint;
-  activationFeeLamports: bigint; maxRefreshFeeLamports?: bigint; warnings: string[]; accounts?: CompositeAccounts } & Tariff;
+  activationFeeLamports: bigint; maxRefreshFeeLamports?: bigint; warnings: string[]; accounts?: CompositeAccounts;
+  /** A component's refresh could not be simulated at planning (a payer without SOL): `createComposite` refuses this plan, plan again once funded. */
+  unchecked?: true } & Tariff;
 /** Accounts locked by CREATE + first price in one transaction and by the refresh alone. `split`: CREATE, then the first price, one more approval. */
 export type CompositeAccounts = { createAndPrice: number; refresh: number; limit: number; mode: 'single' | 'split' };
 
@@ -805,9 +807,11 @@ async function planCompositeRaw(args: CompositeArgs): Promise<CompositePlan> {
   const c = await compositeContext(args);
   const [claim] = await findMimirV1TickerClaimPda(MIMIR_MAINNET_DEPLOYMENT.mimirProgramId, args.ticker);
   const held = (await c.rpc.getAccountInfo(claim, { commitment: 'confirmed', encoding: 'base64' }).send()).value;
+  let checked = true;
   const plan = (feed: string, feedId: string, steps: PlannedStep[], maxRefreshFeeLamports: bigint, activationFeeLamports: bigint, warnings: string[], tariff = NO_TARIFF, accounts?: CompositeAccounts): CompositePlan => ({ kind: 'composite',
     args: planArgs(args, {}), feed, feedId, ticker: args.ticker, components: c.components, steps, prompts: steps.length,
-    totalLamports: steps.reduce((s, x) => s + x.costLamports, 0n), maxRefreshFeeLamports, activationFeeLamports, warnings, ...tariff, ...(accounts ? { accounts } : {}) });
+    totalLamports: steps.reduce((s, x) => s + x.costLamports, 0n), maxRefreshFeeLamports, activationFeeLamports, warnings, ...tariff, ...(accounts ? { accounts } : {}),
+    ...(checked ? {} : { unchecked: true as const }) });
   if (held && held.owner === MIMIR_MAINNET_DEPLOYMENT.mimirProgramId) {
     const own = await ownUnpricedFeed(c.rpc, args.payer, fromBase64(held.data[0]), 'composite') ?? fail('TICKER_TAKEN', `${args.ticker} is already claimed (ticker claim ${claim})`);
     const group = own.hasChildren ? await refreshInstructions(own.feed, { rpc: c.rpcUrl, payer: args.payer }) : undefined;
@@ -820,8 +824,9 @@ async function planCompositeRaw(args: CompositeArgs): Promise<CompositePlan> {
   const { maxComponentConfidenceBps, refreshInstruction, ...accounts } = await fresh(() => compositeFit(c.deps, c.input as never)).catch(typed) as CompositeAccounts & { maxComponentConfidenceBps?: number; refreshInstruction?: MimirBetaInstruction };
   const facts = await compositeFunding(c);
   const maxRefreshFeeLamports = facts.maxRefreshFeeLamports ?? 0n;
-  const refreshes = accounts.mode === 'split' ? await componentsFresh(c, args.payer, args.ticker, maxComponentConfidenceBps) : [];
-  const { steps: childSteps, feeLamports: childFees } = childPriceSteps(c, refreshes, args.payer, refreshInstruction);
+  const check = accounts.mode === 'split' ? await componentsFresh(c, args.payer, args.ticker, maxComponentConfidenceBps) : undefined;
+  checked = check?.checked ?? true;
+  const { steps: childSteps, feeLamports: childFees } = childPriceSteps(c, check?.refreshes ?? [], args.payer, refreshInstruction);
   const firstPrice = firstPriceCost(facts.refreshRows ?? c.components.length, maxRefreshFeeLamports - childFees);
   const indexSteps = (costLamports: bigint, firstPrice: bigint, merged: boolean) => {
     const steps = creationSteps(costLamports, firstPrice, merged);
@@ -843,11 +848,12 @@ async function planCompositeRaw(args: CompositeArgs): Promise<CompositePlan> {
 
 /**
  * Split mode, before any purchase: each component's own refresh, simulated, must leave it fresh, and a snapshot child's published interval
- * within `maxConfidenceBps`. A transaction-level failure (an unfunded payer) gives no verdict. Returns each component's refresh.
+ * within `maxConfidenceBps`. A transaction-level failure (an unfunded payer) gives no verdict: `checked` is then false. Returns each component's refresh.
  */
 async function componentsFresh(c: CompositeContext, payer: string, ticker: string, maxConfidenceBps?: number) {
   const block = (await c.rpc.getLatestBlockhash({ commitment: 'confirmed' }).send()).value;
   const refreshes: Awaited<ReturnType<typeof refreshInstructions>>[] = [];
+  let checked = true;
   for (const k of c.components) {
     const refresh = await refreshInstructions(k.feed, { rpc: c.rpcUrl, payer });
     refreshes.push(refresh);
@@ -856,12 +862,12 @@ async function componentsFresh(c: CompositeContext, payer: string, ticker: strin
     const sim = (await c.rpc.simulateTransaction(base64(tx.serializedTransaction) as never, { encoding: 'base64', sigVerify: false, replaceRecentBlockhash: true, commitment: 'confirmed',
       accounts: { encoding: 'base64', addresses: [k.feed] } } as never).send()) as unknown as { context: { slot: bigint }; value: { err: unknown; accounts?: ({ owner: string; data: [string, string] } | null)[] } };
     const err = sim.value.err as { InstructionError?: unknown } | null, account = sim.value.accounts?.[0];
-    if (err && !err.InstructionError) continue;
+    if (err && !err.InstructionError) { checked = false; continue; }
     const price = !err && account ? await decodePrice({ address: k.feed, owner: account.owner, executable: false, data: fromBase64(account.data[0]) }, { slot: BigInt(sim.context.slot) }) : null;
     if (price?.status !== 'fresh' && !(price?.status === 'needs-refresh' && price.slot >= BigInt(sim.context.slot))) fail('UNPRICEABLE', `${k.ticker}: its price is not fresh now (${err ? JSON.stringify(err, (_k, v) => typeof v === 'bigint' ? Number(v) : v) : price?.status ?? 'unread'}), so ${ticker} would get no first price. Choose other components. Nothing was sent.`);
     if (k.snapshot && maxConfidenceBps !== undefined && price && price.confidenceBps > maxConfidenceBps) fail('UNPRICEABLE', `${k.ticker}: its interval ${price.confidenceBps} bps is above the index limit ${maxConfidenceBps} bps, so ${ticker} would get no first price. Choose other components. Nothing was sent.`);
   }
-  return refreshes;
+  return { refreshes, checked };
 }
 
 /** The child groups an index refreshes before its first price, its snapshot children in row order (ascending feed id) with the index refresh, as executed. */
@@ -887,6 +893,7 @@ async function prepareCompositeRaw(plan: CompositePlan, index: number): Promise<
     checkRefreshFee(plan, step.review.maxRefreshFeeLamports ?? 0n, plan.steps[index]!.maxRefreshFeeLamports);
     return step;
   }
+  if (plan.unchecked) fail('PLAN_STALE', `${plan.ticker}: its components could not be simulated when planned (a payer without SOL gives no verdict); fund ${plan.args.payer} and plan again. Nothing was sent.`);
   const c = await compositeContext(plan.args), kind = plan.steps[index]!.kind;
   const same = (feed: string | undefined) => { if (feed !== plan.feed) fail('PLAN_STALE', `${plan.ticker}: the planned composite ${plan.feed} changed; plan again`); };
   if (kind === 'buy-cola') {

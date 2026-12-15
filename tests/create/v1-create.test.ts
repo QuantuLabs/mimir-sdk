@@ -785,7 +785,7 @@ it('a one-row Raydium CPMM native child beside a multi-row child is read through
     children: feeds.map((feed) => ({ feed: V1.decodeV1ClassicFeed(store.get(feed)!.data, feed), quantityX64: 1n << 64n })) })).toBe(plan.feedId);
 });
 
-it('a journey names the root CREATE_COMPOSITE creates when its new Raydium CPMM native child is read through its snapshot', async () => {
+it('a journey names the root CREATE_COMPOSITE creates when its new Raydium CPMM native child is read through its snapshot, and refuses an existing component it cannot read', async () => {
   const fixture = await makeBetaCaptureFixture('raydium-cpmm', { seed: 16, baseMint: fixtureAddress(190), quoteMint: (await cpmmNativeBesideMultiRow()).quoteMint });
   const c = await decodeMimirBetaCaptureCandidate(fixture.input);
   const pool = { eligibility: 'eligible', family: 'raydium-cpmm', programId: c.programId, pool: c.pool, descriptorId: c.descriptorId,
@@ -809,6 +809,10 @@ it('a journey names the root CREATE_COMPOSITE creates when its new Raydium CPMM 
   const spy = vi.spyOn(review, 'prepareReview').mockImplementation(async (a) => ({ step: a.step, review: { simulation: { contextSlot: 9n } },
     transaction: { serializedTransaction: new Uint8Array(900), packet: { accountCount: 20, instructionCount: 1, signatureCount: 1 } } }) as never);
   const observe = vi.spyOn(review, 'observeMimirBetaReceiptChain').mockResolvedValue([{ state: 'finalized' }] as never);
+  const several = store.get(feeds[0]!)!;
+  store.delete(feeds[0]!);
+  await expect(prepareV1CompositeFeedJourney(deps(rpc), { input } as never, rpc as never)).rejects.toThrow('V1 composite component is not a V1 Classic feed');
+  store.set(feeds[0]!, several);
   const first = await prepareV1CompositeFeedJourney(deps(rpc), { input } as never, rpc as never);
   store.set(feeds[1]!, child);
   const state = { schema: 'mimir-beta-composite-journey-state', version: 1, intentHash: first.intentHash, inputRevision: 0, operations: [

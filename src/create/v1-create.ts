@@ -580,6 +580,12 @@ function reviewedClassic(deps: V1CreationDependencies, args: PrepareSimpleFeedAr
 /** The SOL/quote variant-0 feed: converter of SOL-quoted children (none for a SOL-quoted composite). */
 const solFeedOf = async (program: Address, quoteMint: Address) => quoteMint === SOL_MINT ? undefined : (await findMimirV1SolFeedPda(program, quoteMint))[0];
 
+/** An index component as read: the decoded Classic, or a refusal when its account is absent or foreign. */
+function componentClassic(program: Address, feed: Address, account: ReadAccount) {
+  if (!account || account.owner !== program) throw new Error('V1 composite component is not a V1 Classic feed');
+  return decodeV1ClassicFeed(account.data, feed);
+}
+
 /** Canonical (ascending feed_id) children with their V1 feed and R-08 SourceConfig addresses (`["child_snapshot", feed]` for `snapshot` feed ids). */
 async function orderedChildren(program: Address, components: readonly Readonly<{ feedId: Address; quantityX64: bigint }>[], snapshot: ReadonlySet<Address> = new Set()) {
   const children = await Promise.all(components.map(async (c) => {
@@ -640,12 +646,7 @@ export async function draftV1Composite(deps: V1CreationDependencies, args: Prepa
   const admin = await decodeMimirBetaAdminContext(adminConfig, read[0]?.data ?? new Uint8Array());
   const { classicRefreshFeeLamports } = await decodeMimirBetaRegistryContext(registry, read.at(-1)?.data ?? new Uint8Array());
   const colaMint = admin.collateralMint ?? (() => { throw new Error('V1 admin has no COLA mint'); })();
-  const feeds = ordered.map((c, i) => {
-    const account = read[i + 1];
-    if (projected.has(c.feed)) return projected.get(c.feed)!;
-    if (!account || account.owner !== program) throw new Error('V1 composite component is not a V1 Classic feed');
-    return decodeV1ClassicFeed(account.data, c.feed);
-  });
+  const feeds = ordered.map((c, i) => projected.get(c.feed) ?? componentClassic(program, c.feed, read[i + 1]));
   const quiet = feeds.findIndex((f) => mimirV1ClassicQuietStatus(f).sealed);
   if (quiet >= 0) betaError('INVALID_ARGUMENT', `${ordered[quiet]!.feed} is a legacy source-flag-2 feed, which is unsupported and cannot be used by an index`);
   const solAccount = solFeed ? read[solChild ? 1 + ordered.findIndex((c) => c.feed === solFeed) : ordered.length + 1] : undefined;
@@ -941,14 +942,14 @@ export async function prepareV1CompositeFeedJourney(deps: V1CreationDependencies
   const existing = await Promise.all(input.components.filter((c) => !c.createClassic).map(async (c) => ({ feedId: c.feedId,
     feed: (await findMimirV1ClassicFeedPda(program, c.feedId))[0] })));
   const existingRead = existing.length ? (await reader.accounts(existing.map((c) => c.feed), coherence?.context.paidSlot())).value : [];
-  const existingFeeds = existing.map((c, i) => existingRead[i]?.owner === program ? decodeV1ClassicFeed(existingRead[i]!.data, c.feed) : undefined);
+  const existingFeeds = existing.map((c, i) => componentClassic(program, c.feed, existingRead[i]));
   const decoded = new Map(existing.map((c, i) => [c.feedId, existingFeeds[i]]));
   /** A new child created native-bounded carries one native row on its pool's adapter; `mimirV1SnapshotChildren` reads no other new row. */
   const created = (i: number) => ({ header: { n: 1 }, rows: input.componentRecipes?.[i] === 'native-bounded' ? [{ descriptor: {
     adapterType: input.components[i]!.createClassic!.pool.creation.adapterType, mode: V1Layout.MODE_NATIVE_BOUNDED, temporalKind: V1Layout.TEMPORAL_NONE } }] : [] });
   const snapshot = mimirV1SnapshotChildren(input.components.map((c, i) => c.createClassic ? created(i) : decoded.get(c.feedId)));
   const published = new Set(components.flatMap((c, i) => snapshot[i] ? [c.feedId] : []));
-  const solQuotedFeeds = new Set(existing.flatMap((c, i) => existingFeeds[i] && childQuote(existingFeeds[i]!, existingRead[i]!.data, published.has(c.feedId)) === SOL_MINT ? [c.feedId] : []));
+  const solQuotedFeeds = new Set(existing.flatMap((c, i) => childQuote(existingFeeds[i]!, existingRead[i]!.data, published.has(c.feedId)) === SOL_MINT ? [c.feedId] : []));
   const target = await compositeTarget(program, input, await orderedChildren(program, components, published), input.quoteMint !== SOL_MINT && input.components.some((c) =>
     c.createClassic ? c.createClassic.pool.quoteMint === SOL_MINT : solQuotedFeeds.has(c.feedId)));
   const rootReceipts = receiptsOf('root');
