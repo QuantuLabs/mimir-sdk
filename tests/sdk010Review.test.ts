@@ -150,6 +150,16 @@ const fee = (r: { debitSol: string; networkFeeSol: string }) => Math.round((Numb
   const many = { ...user, accounts: [...wide[0]!.accounts, ...[1, 2, 3, 4].map((t) => ({ address: bs58.encode(new Uint8Array(32).fill(t)) as never, isSigner: false, isWritable: false }))] };
   await assert.rejects(withFreshPrice({ feeds: [A], instructions: [many], payer: f.request.payer, rpc: "http://rpc" }),
     (e: { code?: string; size?: { keys: number; maxKeys: number } }) => e.code === "TRANSACTION_TOO_LARGE" && e.size!.keys > 64 && e.size!.maxKeys === 64);
+  // Over 64 instructions does not fit either: the children go first when the index fits with the caller's instructions, and a refresh
+  // with too many instructions beside it is refused with its count.
+  const { compileMimirBetaTransactionV1 } = await import("../src/beta/transactionV1.js");
+  const split = await withFreshPrice({ feeds: [INDEX], instructions: [limit(200_000), ...Array<typeof user>(62).fill(user)], payer: f.request.payer, rpc: "http://rpc" });
+  const sent = await Promise.all([...split.pre ?? [], split.instructions].map((instructions) => compileMimirBetaTransactionV1({ instructions, feePayer: f.request.payer,
+    recentBlockhash: "11111111111111111111111111111111", lastValidBlockHeight: 0n, keepComputeUnitLimitInstruction: true })));
+  assert.deepEqual([split.pre?.map(names), names(split.instructions.slice(1, 2)), sent.map((t) => t.instructions.length)], [[["89:A", "89:B"]], ["87:INDEX"], [2, 64]]);
+  await assert.rejects(withFreshPrice({ feeds: [A], instructions: [limit(200_000), ...Array<typeof user>(64).fill(user)], payer: f.request.payer, rpc: "http://rpc" }),
+    (e: { code?: string; retry?: string; message: string; size?: { instructions?: number; maxInstructions?: number } }) => e.code === "TRANSACTION_TOO_LARGE" && e.retry === "never"
+      && e.size?.instructions === 65 && e.size.maxInstructions === 64 && /65 instructions/.test(e.message));
 }
 
 // M-2: the skipSend step carries the « reduced security » label and the listed pools it does not use.

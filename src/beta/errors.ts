@@ -72,8 +72,8 @@ export type MimirBetaErrorCode =
 export type MimirBetaRefusalDetails = Readonly<{
   components?: readonly string[];
   pools?: readonly string[];
-  /** `bytes` is null when the accounts alone exceed the limit. */
-  size?: Readonly<{ keys: number; bytes: number | null; maxKeys: number; maxBytes: number }>;
+  /** `bytes` is null when the accounts alone exceed the limit; `instructions` only above the instruction limit. */
+  size?: Readonly<{ keys: number; bytes: number | null; maxKeys: number; maxBytes: number; instructions?: number; maxInstructions?: number }>;
   /** A refused mix: every pool by its index in the given pools, with its recipe and its share of the weight in bps. */
   rows?: readonly Readonly<{ index: number; pool: string; recipe: string; shareBps: number }>[];
 }>;

@@ -89,8 +89,9 @@ export class MimirError extends Error {
   readonly components?: readonly string[];
   /** A classic feed too large to create (`CREATION_TOO_LARGE`): the pool to remove first. */
   readonly pools?: readonly string[];
-  /** `TRANSACTION_TOO_LARGE`, `CREATION_TOO_LARGE`: the measured accounts and bytes (`bytes` null when the accounts alone exceed the limit), and the limits. */
-  readonly size?: Readonly<{ keys: number; bytes: number | null; maxKeys: number; maxBytes: number }>;
+  /** `TRANSACTION_TOO_LARGE`, `CREATION_TOO_LARGE`: the measured accounts and bytes (`bytes` null when the accounts alone exceed the limit), and the limits;
+   *  `instructions` and `maxInstructions` only when the instructions exceed theirs. */
+  readonly size?: Readonly<{ keys: number; bytes: number | null; maxKeys: number; maxBytes: number; instructions?: number; maxInstructions?: number }>;
   /** `CLASSIC_BOUNDED_WEIGHT_INSUFFICIENT`: every pool of the refused mix, by its index in the listed pools, with its recipe and its share of the weight in bps. */
   readonly rows?: readonly Readonly<{ index: number; pool: string; recipe: string; shareBps: number }>[];
   constructor(readonly code: number | MimirErrorCode, message: string, readonly retry: MimirRetry,

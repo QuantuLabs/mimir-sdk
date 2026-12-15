@@ -7,7 +7,7 @@ import { brand } from "../brand.js";
 import type { MimirBetaAdminContext } from "../beta/context.js";
 import type { MimirBetaInstruction } from "../beta/types.js";
 import {
-  MIMIR_BETA_TRANSACTION_V1_CONFIG, MIMIR_BETA_TRANSACTION_V1_MAX_ACCOUNTS, MIMIR_BETA_TRANSACTION_V1_MAX_BYTES,
+  MIMIR_BETA_TRANSACTION_V1_CONFIG, MIMIR_BETA_TRANSACTION_V1_MAX_ACCOUNTS, MIMIR_BETA_TRANSACTION_V1_MAX_BYTES, MIMIR_BETA_TRANSACTION_V1_MAX_INSTRUCTIONS,
   mimirBetaMinPriorityFeeLamports, normalizeMimirBetaComputeBudgetV1,
 } from "../beta/transactionV1.js";
 import {
@@ -40,8 +40,8 @@ function kitInstruction(i: MimirBetaInstruction): Instruction {
   })) };
 }
 
-/** `bytes` is absent when the key count alone already exceeds 64 (Kit refuses to serialize it). */
-export interface MimirV1TransactionSize { readonly bytes?: number; readonly keys: number; readonly fits: boolean }
+/** `instructions`: the message's, compute budget folded into its config. `bytes` is absent when the keys or instructions alone exceed 64 (Kit refuses to serialize it). */
+export interface MimirV1TransactionSize { readonly bytes?: number; readonly keys: number; readonly instructions: number; readonly fits: boolean }
 
 /**
  * Exact Transaction v1 size: the same message `compileMimirBetaTransactionV1` signs (ComputeBudget folded into config,
@@ -51,7 +51,8 @@ export function measureMimirV1Transaction(feePayer: Address, instructions: reado
   const budget = normalizeMimirBetaComputeBudgetV1(instructions);
   const keys = new Set<string>([feePayer]);
   for (const i of budget.instructions) { keys.add(i.programAddress); for (const m of i.accounts) keys.add(m.address); }
-  if (keys.size > MIMIR_BETA_TRANSACTION_V1_MAX_ACCOUNTS) return { keys: keys.size, fits: false };
+  const count = budget.instructions.length;
+  if (keys.size > MIMIR_BETA_TRANSACTION_V1_MAX_ACCOUNTS || count > MIMIR_BETA_TRANSACTION_V1_MAX_INSTRUCTIONS) return { keys: keys.size, instructions: count, fits: false };
   const computeUnitLimit = budget.computeUnitLimit ?? MIMIR_BETA_TRANSACTION_V1_CONFIG.computeUnitLimit;
   const floor = mimirBetaMinPriorityFeeLamports(computeUnitLimit);
   const fee = budget.priorityFeeLamports !== undefined && budget.priorityFeeLamports > floor ? budget.priorityFeeLamports : floor;
@@ -64,7 +65,7 @@ export function measureMimirV1Transaction(feePayer: Address, instructions: reado
       ...(budget.heapSize !== undefined ? { heapSize: budget.heapSize } : {}), priorityFeeLamports: fee },
   } as Parameters<typeof compileTransaction>[0]);
   const bytes = getTransactionEncoder().encode(transaction).length;
-  return { bytes, keys: keys.size, fits: bytes <= MIMIR_BETA_TRANSACTION_V1_MAX_BYTES && keys.size <= MIMIR_BETA_TRANSACTION_V1_MAX_ACCOUNTS };
+  return { bytes, keys: keys.size, instructions: count, fits: bytes <= MIMIR_BETA_TRANSACTION_V1_MAX_BYTES && keys.size <= MIMIR_BETA_TRANSACTION_V1_MAX_ACCOUNTS };
 }
 
 /** Domain rule: a shape is creatable iff its single creation tx fits Transaction v1; else `CREATION_TOO_LARGE`. */

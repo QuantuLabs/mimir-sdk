@@ -11,7 +11,7 @@ import { MIMIR_REFRESH_FEE_MAX_LAMPORTS } from "../beta/context.js";
 import type { V1Descriptor } from "./decoders.js";
 import { MODE_CURRENT_POINT, TEMPORAL_DUAL_NATIVE_POINT_V1 } from "./layout/common.js";
 import { measureMimirV1Transaction } from "./tx.js";
-import { MIMIR_BETA_TRANSACTION_V1_MAX_BYTES } from "../beta/transactionV1.js";
+import { MIMIR_BETA_TRANSACTION_V1_MAX_BYTES, MIMIR_BETA_TRANSACTION_V1_MAX_INSTRUCTIONS } from "../beta/transactionV1.js";
 
 /** V1 mainnet program id (public); builders take the id from config. */
 export const MIMIR_V1_MAINNET_PROGRAM_ID = "hBYrGHXVCQsnduDERkVnViCXNYawpHCvN5y3GsMiMiR" as Address;
@@ -487,11 +487,14 @@ export function planMimirV1ChildFirstRefresh(childIxs: readonly (readonly MimirB
   maxKeys = 64, alongside: readonly MimirBetaInstruction[] = [], point: readonly boolean[] = []): MimirBetaInstruction[][] {
   const size = (ixs: readonly MimirBetaInstruction[], last = false) => {
     const m = measureMimirV1Transaction(payer, last ? [...ixs, ...alongside] : ixs);
-    return { keys: m.keys, bytes: m.bytes ?? null, fits: m.fits && m.keys <= maxKeys };
+    return { keys: m.keys, bytes: m.bytes ?? null, instructions: m.instructions, fits: m.fits && m.keys <= maxKeys };
   };
-  const tooLarge = (what: string, s: ReturnType<typeof size>, components: readonly (string | undefined)[]): never => betaError("TRANSACTION_TOO_LARGE",
-    `${what}: ${s.keys} keys${s.bytes === null ? "" : ` and ${s.bytes} bytes`}; a transaction allows ${maxKeys} keys and ${MIMIR_BETA_TRANSACTION_V1_MAX_BYTES} bytes`, undefined,
-    { components: components.filter((c): c is string => !!c), size: { keys: s.keys, bytes: s.bytes, maxKeys, maxBytes: MIMIR_BETA_TRANSACTION_V1_MAX_BYTES } });
+  const tooLarge = (what: string, s: ReturnType<typeof size>, components: readonly (string | undefined)[]): never => {
+    const many = s.instructions > MIMIR_BETA_TRANSACTION_V1_MAX_INSTRUCTIONS ? { instructions: s.instructions, maxInstructions: MIMIR_BETA_TRANSACTION_V1_MAX_INSTRUCTIONS } : undefined;
+    return betaError("TRANSACTION_TOO_LARGE", `${what}: ${many ? `${many.instructions} instructions, ` : ""}${s.keys} keys${s.bytes === null ? "" : ` and ${s.bytes} bytes`}; a transaction allows ${
+      many ? `${many.maxInstructions} instructions, ` : ""}${maxKeys} keys and ${MIMIR_BETA_TRANSACTION_V1_MAX_BYTES} bytes`, undefined,
+    { components: components.filter((c): c is string => !!c), size: { keys: s.keys, bytes: s.bytes, maxKeys, maxBytes: MIMIR_BETA_TRANSACTION_V1_MAX_BYTES, ...many } });
+  };
   const all = [...childIxs.flat(), ...indexIxs];
   if (size(all, true).fits) return [all];
   const tail = [...childIxs.filter((_, i) => point[i]).flat(), ...indexIxs], points = childIxs.flatMap((ixs, i) => point[i] ? [ixs[0]?.accounts[0]?.address] : []);
