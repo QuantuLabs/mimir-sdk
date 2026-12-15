@@ -1,6 +1,6 @@
 const sdk = require("@quantulabs/mimir-sdk/advanced");
 const root = require("@quantulabs/mimir-sdk");
-if (Object.keys(root).filter((k) => k !== "default" && k !== "__esModule").sort().join() !== "Mimir,MimirError" || typeof new root.Mimir().price !== "function") throw new Error("Installed CJS root must export exactly Mimir and MimirError");
+if (Object.keys(root).filter((k) => k !== "default" && k !== "__esModule").sort().join() !== "Mimir,MimirError,browserSessionStore,memorySessionStore" || typeof new root.Mimir().price !== "function") throw new Error("Installed CJS root must export exactly Mimir, MimirError, browserSessionStore and memorySessionStore");
 if (typeof sdk.getPrice !== "function" || typeof sdk.planFeed !== "function" || typeof sdk.poolCandidates !== "function") throw new Error("Installed CJS ./advanced must keep the 0.7 names");
 const beta = require("@quantulabs/mimir-sdk/beta");
 
