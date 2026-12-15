@@ -40,8 +40,7 @@ export async function serverStep({ args, payer, rpcUrl, wsUrl, rebroadcastMs, pl
     const tx = await unsignedFromWire(step);
     const buy = (await wireFacts(fromBase64(step.transaction))).programs.includes("JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4");
     const kind = buy ? "buy-cola" : step.kind;
-    // A signed purchase is sent only while the plan made now still starts with it and holds a verdict on its components.
-    if (buy) { const p = await plan(payer); if (p.steps[skip(p)]?.kind !== "buy-cola" || "unchecked" in p && p.unchecked) return next(p); }
+    if (buy) { const p = await plan(payer); if (p.steps[skip(p)]?.kind !== "buy-cola") return next(p); }
     else if (step.kind === "buy-cola") return next(await plan(payer));
     const signed = fromBase64(args.signed);
     const { signature } = await admitSigned(tx, payer, signed);

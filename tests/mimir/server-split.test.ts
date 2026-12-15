@@ -9,7 +9,7 @@ import type { MimirError } from '../../src/easy/price.js';
 
 const kp = Keypair.fromSeed(new Uint8Array(32).fill(9)), PAYER = kp.publicKey.toBase58(), FEED = 'Feed111111111111111111111111111111111111111';
 const landed = new Map<string, number>(), wires = new Map<string, string>(), sends: string[] = [];
-let groups = 0, prepareFails = false, noVerdict = false;
+let groups = 0, prepareFails = false;
 const confirmedOnly = new Set<string>();
 let ledgerFrom = 0n, readFails = false, created = false, unpriced = false, nonFused = false, pendingOnce: boolean | 'throw' | 'expired' = false;
 mock.module(new URL('../../src/create/token.ts', import.meta.url).href, { namedExports: {
@@ -29,7 +29,7 @@ mock.module(new URL('../../src/create/facade.ts', import.meta.url).href, { named
     if (pendingOnce) { const t = pendingOnce; pendingOnce = false; if (t === 'throw') throw new Error('Node is behind'); if (t === 'expired') { landed.delete(signature); return { outcome: 'expired' }; } return { outcome: 'timeout' }; } return { outcome: 'confirmed', slot: 5n }; },
   prepareFeed: async (args: Facade.FeedArgs) => { const steps = groups ? [...Array.from({ length: groups }, () => ({ kind: 'child-price', costLamports: 1n })), { kind: 'first-price', costLamports: 1n }]
     : unpriced && !created ? [{ kind: 'first-price', costLamports: 1n }] : [{ kind: 'buy-cola', costLamports: 1n }, { kind: 'create+price', costLamports: 2n }];
-    return { kind: 'feed', args, feed: FEED, feedId: FEED, ticker: args.ticker, pools: [], steps, prompts: steps.length, totalLamports: 3n, warnings: [], tariffColaRaw: 0n, tariffCola: '0', ...(noVerdict ? { unchecked: '"AccountNotFound"' } : {}) }; },
+    return { kind: 'feed', args, feed: FEED, feedId: FEED, ticker: args.ticker, pools: [], steps, prompts: steps.length, totalLamports: 3n, warnings: [], tariffColaRaw: 0n, tariffCola: '0' }; },
   prepareStep: async (plan: Facade.FeedPlan, i: number) => prepareFails ? Promise.reject(new (await import('../../src/easy/error.js')).MimirError('RPC', 'down', 'later')) : ({ kind: nonFused && plan.steps[i]!.kind === 'create+price' ? 'create' : plan.steps[i]!.kind, index: i, transaction: await tx(plan.steps[i]!.kind === 'buy-cola' ? 1 : plan.steps[i]!.kind === 'first-price' ? 4 : 2),
     review: { debitLamports: 1_000_000n, networkFeeLamports: 5_000n, writes: [], firstPrice: plan.steps[i]!.kind !== 'buy-cola', reviewHash: 'h', simulation: {} } }) } });
 const { Mimir } = await import('../../src/mimir.js');
@@ -151,13 +151,4 @@ created = true;
 const exists = await post({ mint: WIF_MINT, skipSend: true, payer: browser.address }).catch((e: MimirError) => e) as MimirError;
 assert.deepEqual([exists.code, exists.feeds, exists.signatures], ['FEED_EXISTS', [{ feed: FEED, ticker: 'WIF', quote: 'USDC' }], undefined], 'a first-call refusal keeps its feeds');
 created = false;
-// A signed purchase is not sent when the plan made at submission holds no verdict on its components.
-sends.length = 0; landed.clear();
-const buy = await post({ mint: WIF_MINT, skipSend: true, payer: browser.address }), signedBuy = await browser.sign(buy.step);
-noVerdict = true;
-const held = await post({ mint: WIF_MINT, skipSend: true, payer: browser.address, resume: buy, signed: signedBuy });
-assert.deepEqual([held.step.kind, held.after, sends.length], ['buy-cola', [], 0], 'a purchase signed before a plan without verdict is not sent');
-noVerdict = false;
-const went = await post({ mint: WIF_MINT, skipSend: true, payer: browser.address, resume: buy, signed: signedBuy });
-assert.deepEqual([went.step.kind, sends.length], ['create+price', 1], 'the same signed purchase is sent once the plan holds a verdict');
 console.log('mimir server split: ok');
