@@ -135,20 +135,23 @@ export async function keyPairSigner(keyPair: CryptoKeyPair): Promise<SignStep> {
 type Rpc = ReturnType<typeof createSolanaRpc>;
 const FENCED = new Set(['getAccountInfo', 'getMultipleAccounts', 'getLatestBlockhash', 'simulateTransaction', 'getSlot', 'getBalance', 'getBlockHeight']);
 const CONFIG_AT: Record<string, number> = { getLatestBlockhash: 0, getSlot: 0, getBlockHeight: 0 };
+const COMMITMENTS = ['processed', 'confirmed', 'finalized'];
 /**
- * A load-balanced RPC never answers behind a slot it already showed: each read carries `minContextSlot` = the highest context seen, and a node
- * that has not reached it (-32016) is asked again at once, a bounded number of times.
+ * A load-balanced RPC never answers behind a slot it already showed at the same or a stronger commitment: each read carries `minContextSlot` =
+ * the highest context seen at its commitment (Kit's default: confirmed) or a stronger one, and a node that has not reached it (-32016) is asked
+ * again at once, a bounded number of times.
  */
 function monotonic(rpc: Rpc): Rpc {
-  let seen = 0n;
+  const seen = COMMITMENTS.map(() => 0n);
   return new Proxy(rpc, { get: (target, method: string) => {
     const raw = (target as unknown as Record<string, (...a: unknown[]) => { send(): Promise<unknown> }>)[method]!;
     const call = (...a: unknown[]) => ({ send: () => limited(() => raw(...a).send()) });
     if (!FENCED.has(method)) return call;
     return (...args: unknown[]) => ({ send: async () => {
       for (let attempt = 1; ; attempt++) {
-        const a = [...args], at = CONFIG_AT[method] ?? 1, config = (a[at] ?? {}) as { minContextSlot?: bigint };
-        if (seen > 0n && (config.minContextSlot ?? 0n) < seen) a[at] = { ...config, minContextSlot: seen };
+        const a = [...args], at = CONFIG_AT[method] ?? 1, config = (a[at] ?? {}) as { minContextSlot?: bigint; commitment?: string };
+        const level = Math.max(0, COMMITMENTS.indexOf(config.commitment ?? 'confirmed')), floor = seen[level]!;
+        if (floor > 0n && (config.minContextSlot ?? 0n) < floor) a[at] = { ...config, minContextSlot: floor };
         try {
           const result = await call(...a).send() as { context?: { slot?: bigint } };
           if (method !== 'getSlot' && method !== 'getBlockHeight' && result?.context !== undefined) {
@@ -158,7 +161,7 @@ function monotonic(rpc: Rpc): Rpc {
             if (min !== undefined && BigInt(c as bigint) < BigInt(min)) throw new Error('Minimum context slot has not been reached (answer below the requested minContextSlot)');
           }
           const slot = method === 'getSlot' ? BigInt(result as unknown as bigint) : result?.context?.slot;
-          if (slot !== undefined && BigInt(slot) > seen) seen = BigInt(slot);
+          if (slot !== undefined) for (let l = 0; l <= level; l++) if (BigInt(slot) > seen[l]!) seen[l] = BigInt(slot);
           return result;
         } catch (e) {
           if (attempt >= 30 || !/Minimum context slot has not been reached/.test(String((e as Error)?.message))) throw e;

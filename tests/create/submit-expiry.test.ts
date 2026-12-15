@@ -45,7 +45,7 @@ assert.ok(hookAt === 0 && historyReads >= 2, 'B5 the wait still reaches the outc
   const r = facadeRpc('http://127.0.0.1:1');
   await r.getAccountInfo('1'.repeat(32) as never, { encoding: 'base64' }).send();
   stale = 1;
-  assert.equal((await r.getLatestBlockhash({ commitment: 'finalized' }).send() as { context: { slot: bigint } }).context.slot, 3000n, 'G2 latest below the raised minimum');
+  assert.equal((await r.getLatestBlockhash({ commitment: 'confirmed' }).send() as { context: { slot: bigint } }).context.slot, 3000n, 'G2 latest below the raised minimum');
   stale = 1;
   assert.equal((await r.getAccountInfo('1'.repeat(32) as never, { commitment: 'finalized', encoding: 'base64', minContextSlot: 2000n }).send() as { context: { slot: bigint } }).context.slot, 3000n, 'G2 account below the raised minimum');
   stale = 99;
@@ -77,6 +77,23 @@ assert.ok(hookAt === 0 && historyReads >= 2, 'B5 the wait still reaches the outc
   }) as never;
   const outcome = (await submit(facadeRpc('http://127.0.0.1:1'), 'ws://127.0.0.1:1', new Uint8Array(100), '5'.repeat(88), 10n, undefined, 1_000)).outcome;
   assert.deepEqual([outcome, reads], ['expired', ['finalized', 'finalized', 'finalized', 'slot finalized']], 'the finalized height decides');
+}
+// Each commitment is fenced by its own slots: after a confirmed read, the finalized expiry reads (finalized two blocks behind, each
+// commitment's minContextSlot enforced) are not held to the confirmed slot, so each expiry tick reads the height once.
+{
+  let ticks = 0, heights = 0;
+  globalThis.fetch = (async (_u: unknown, init: { body: string }) => {
+    const body = JSON.parse(init.body), cfg = body.params?.at(-1), slot = (cfg?.commitment ?? 'finalized') === 'finalized' ? 598 : 600;
+    const reply = (result: unknown) => new Response(JSON.stringify({ jsonrpc: '2.0', id: body.id, result }), { headers: { 'content-type': 'application/json' } });
+    if (body.method === 'getSignatureStatuses') return reply({ context: { slot: 600 }, value: [++ticks > 3 ? landed : null] });
+    if (body.method === 'getBlockHeight') heights++;
+    if ((cfg?.minContextSlot ?? 0) > slot) return new Response(JSON.stringify({ jsonrpc: '2.0', id: body.id, error: { code: -32016, message: 'Minimum context slot has not been reached' } }), { headers: { 'content-type': 'application/json' } });
+    return reply(body.method === 'getSlot' ? slot : body.method === 'getBlockHeight' ? 5 : 'sig');
+  }) as never;
+  const rpc = facadeRpc('http://127.0.0.1:1');
+  await rpc.getSlot().send();
+  const outcome = (await submit(rpc, 'ws://127.0.0.1:1', new Uint8Array(100), '5'.repeat(88), 10n, undefined, 1_000)).outcome;
+  assert.deepEqual([outcome, ticks, heights], ['confirmed', 4, 3], 'one finalized height read per expiry tick');
 }
 console.log('submit expiry fence: ok');
 process.exit(0);
