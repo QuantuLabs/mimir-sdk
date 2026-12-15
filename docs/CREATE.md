@@ -44,7 +44,7 @@ All fees are set on chain by the protocol admin and read at each creation, so th
 | `mint` | The token mint to price (required) |
 | `ticker` | Your own ticker instead of the automatic one |
 | `quote` | `"USDC"` or `"SOL"`: only use pools with that quote. With `pools`, the quote of those pools (default `"USDC"`). Without, USDC pools unless the SOL pools score at least 5 higher. |
-| `pools` | Your own pool addresses; each must hold the mint (else `NOT_FOUND`). Default: the SDK's pick. |
+| `pools` | Your own pool addresses; each must hold the mint (else `NOT_FOUND`). Pools whose CREATE does not fit one transaction are refused with `INVALID_INPUT`, which says how many of the first ones fit. Default: the SDK's pick, the best-scoring set whose CREATE fits. |
 | `recipe` | Override the pricing recipe, one for all pools or one per pool |
 | `require` | `"market-grade"` or `{ minScore }`: refuse a weaker pool set (`NO_POOL`) |
 | `variant` | `"new"`: create another feed even if the token has one |
@@ -59,7 +59,7 @@ Display name, image and categories are managed in the [Mimir App](https://app.mi
 
 ## Index components
 
-`createIndex` takes 2 to 5 components. Each one names an existing classic (token) feed, by ticker, feed address or mint, and must resolve to a live classic feed. A one-pool feed is embedded in the index; a component with several pools is read through its published price (its snapshot), and so is a one-pool Raydium CPMM native-bounded feed beside it. A component read this way must be active, without current-point or sampled rows, and publish in the index quote (or SOL in a USDC index). An index holding one takes every component from a feed whose ownership was never transferred, and a feed with a DUAL row cannot join it.
+`createIndex` takes 2 to 5 components. Each one names an existing classic (token) feed, by ticker, feed address or mint, and must resolve to a live classic feed. A one-pool feed is embedded in the index; a component with several pools is read through its published price (its snapshot), and so is a one-pool Raydium CPMM native-bounded or DUAL feed beside it. A component read this way must be active, without sampled rows, and publish in the index quote (or SOL in a USDC index). Current-point and DUAL rows qualify, and so does a feed whose ownership was transferred. One-pool and several-pool components mix in any order, and a component created by the same `createIndex` call follows the same rules.
 
 | You give | The SDK uses |
 |---|---|
@@ -71,6 +71,8 @@ A feed with several pools that cannot be read through its published price gives 
 
 Every component must have a fresh price when the index is created; otherwise the creation stops with `UNPRICEABLE` before the index is written. The COLA already bought stays in the wallet: call again with `after: error.signatures` once each component prices.
 
+Components that do not exist yet are created by `createIndex` itself, each in its own step before the index. The whole set, new components and the index, is checked before the first paid step: an index the program cannot price is refused before any component is created or COLA bought.
+
 | `createIndex` option | Meaning |
 |---|---|
 | `ticker` | The index ticker (required), 1–12 of `A-Z0-9` |
@@ -81,9 +83,11 @@ Every component must have a fresh price when the index is created; otherwise the
 
 An index refresh that records a new price pays a refresh fee in SOL.
 
-A transaction locks at most 64 accounts. When CREATE and the first price together need more, the index is created in two transactions, CREATE then its first price, with one more approval. `dryRun` shows it: `accounts` holds `createAndPrice`, `refresh`, `limit` and `mode` (`"single"` or `"split"`), and `steps` lists both transactions. In split mode each component is simulated fresh before the COLA purchase. A payer without SOL cannot simulate them: `unchecked` then holds the simulation error, and once the payer is funded a paid step of that plan answers `PLAN_STALE` until it is planned again. If the first price fails after CREATE landed, `UNPRICEABLE` says the index exists without a price yet, and `after: error.signatures` retries it: an index with several-pool components prices them again, then the index. An index whose refresh alone needs more than 64 accounts is refused with `INVALID_INPUT` before anything is bought.
+A transaction locks at most 64 accounts. When CREATE and the first price together need more, the index is created in two transactions, CREATE then its first price, with one more approval. `dryRun` shows it: `accounts` holds `createAndPrice`, `refresh`, `limit` and `mode` (`"single"` or `"split"`), and `steps` lists both transactions. In split mode each component is simulated fresh before the COLA purchase and again before CREATE; a component read through its published price whose confidence, interval width or dispersion is above the index limit is refused with `UNPRICEABLE`, naming the component, the metric and the limit. The index's own limits are at least each such component's sealed limits. A payer without SOL cannot simulate them: `unchecked` then holds the simulation error, and once the payer is funded a paid step of that plan answers `PLAN_STALE` until it is planned again. If the first price fails after CREATE landed, `UNPRICEABLE` says the index exists without a price yet, and `after: error.signatures` retries it: an index with several-pool components prices them again, then the index. An index whose refresh alone needs more than 64 accounts is refused with `INVALID_INPUT` before anything is bought.
 
-An index with a several-pool component is always created in split mode, and its first price is never merged with CREATE. When its components do not fit one transaction with the index, each group of components is refreshed in its own `child-price` step, then the `first-price` step publishes the index. Each step is one approval and appears in `steps` and `totalLamports`. A `child-price` step reports `finalized` in `onStep` once it is confirmed. The index price must land within the index's component window after its components' prices (64 slots, about 25 seconds, for a new index of several-pool feeds): a slower approval is asked again from the components. `ready` is judged at the slot where the last step landed: the price was valid there, even when the read that follows finalization finds its window already passed.
+An index with a several-pool component is always created in split mode, and its first price is never merged with CREATE. When its components do not fit one transaction with the index, each group of components is refreshed in its own `child-price` step, then the `first-price` step publishes the index. A component with a current-point or DUAL row counts for the index only when its price was published in the same slot, so it is always refreshed in the index's own transaction, just before the index refresh, at the first price and at every later refresh. When those components and the index do not fit one transaction (64 accounts, 4,096 bytes), the index is refused with `INVALID_INPUT` naming them, before anything is bought. Each step is one approval and appears in `steps` and `totalLamports`. A `child-price` step reports `finalized` in `onStep` once it is confirmed. The index price must land within the index's component window after its components' prices (64 slots, about 25 seconds, for a new index of several-pool feeds): a slower approval is asked again from the components. `ready` is judged at the slot where the last step landed: the price was valid there, even when the read that follows finalization finds its window already passed.
+
+An index price has two clocks: the slot its refresh wrote it, and the slot of its oldest component price, which the price's `slot` reports. Its `validUntilSlot` ends no later than its components' own validity, and a price written from a current-point component is not reused in a later slot.
 
 ## Which wallet can I pass?
 
