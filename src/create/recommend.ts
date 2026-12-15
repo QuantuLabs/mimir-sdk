@@ -59,9 +59,11 @@ export function scoreRecipes(pools: readonly MimirBetaEligiblePool[], recipes: r
 
 /**
  * The pools a new feed should use, the same pick as the Mimir App: per quote the best-scoring set, USDC unless SOL scores at least 5
- * higher. `require` keeps only sets that are market-grade or reach `minScore`. Null when no set qualifies.
+ * higher. `require` keeps only sets that are market-grade or reach `minScore`; `admit` keeps only the sets it accepts. Null when no set qualifies.
  */
-export function recommend(pools: readonly MimirBetaEligiblePool[], opts: Scoring & { single?: boolean; recipe?: Recipe | Recipe[] }): Recommendation | null {
+export function recommend(pools: readonly MimirBetaEligiblePool[], opts: Scoring & { single?: boolean; recipe?: Recipe | Recipe[];
+  admit?: (pools: readonly MimirBetaEligiblePool[]) => boolean }): Recommendation | null {
+  const admit = opts.admit ?? (() => true);
   const { usdcMint, solUsdcX64, single = false } = opts;
   const pick = (quote: string) => {
     const candidates = pools.filter((pool) => pool.quoteMint === quote && pool.family && typeof pool.minDepthTo50BpsNative === "bigint")
@@ -69,9 +71,10 @@ export function recommend(pools: readonly MimirBetaEligiblePool[], opts: Scoring
     type Set = { pools: ScoredPool[]; score: FeedScore };
     const singles = candidates.map((candidate) => ({ pools: [candidate], score: scoreFeed({ pools: [candidate] }) }))
       .filter((e): e is Set => e.score !== null).sort((a, b) => b.score.score - a.score.score);
-    const sets = single ? singles : [recommendPools(candidates), ...(opts.require ? singles : [])].filter((e): e is Set => !!e);
+    const sets = single ? singles : [recommendPools(candidates, undefined, (set) => admit(set.map((e) => e.pool))), ...(opts.require ? singles : [])].filter((e): e is Set => !!e);
     for (const set of sets) {
       const selected = set.pools.map((e) => e.pool);
+      if (!admit(selected)) continue;
       const recipes = selectedRecipes(selected, opts.recipe);
       if (recipes.length !== selected.length) continue;
       const score = scoreRecipes(selected, single ? undefined : recipes, opts);

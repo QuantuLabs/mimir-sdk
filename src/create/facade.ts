@@ -259,7 +259,7 @@ const typedError = (error: unknown): never => {
     throw new MimirError('UNPRICEABLE', error.message.replace(/^DLMM_POINT_UNQUALIFIED:/, ''), 'later', { cause: error,
       hint: 'The pool cannot publish a current point now (market state): retry later, or pass recipe: "native-bounded" or "default".' });
   }
-  if (error instanceof MimirBetaError && error.code === 'TRANSACTION_TOO_LARGE') fail('INVALID_INPUT', error.message.replace(/^TRANSACTION_TOO_LARGE:/, ''), error);
+  if (error instanceof MimirBetaError && (error.code === 'CREATION_TOO_LARGE' || error.code === 'TRANSACTION_TOO_LARGE')) fail('INVALID_INPUT', error.message.replace(/^[A-Z_]+:/, ''), error);
   if (error instanceof MimirBetaError && error.code === 'INVALID_ARGUMENT') {
     const reason = error.message.replace(/^INVALID_ARGUMENT:/, ''), mint = /^(base|quote) mint address invalid$/.exec(reason);
     fail('INVALID_INPUT', mint ? `${mint[1]}Mint is not a valid mint address` : reason, error);

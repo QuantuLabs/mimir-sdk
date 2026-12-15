@@ -11,7 +11,7 @@ import { mimirV1Mode7ChildOverLimit, mimirV1Mode7ChildRefusal, MIMIR_V1_MODE7_DE
 import { authenticateMimirBetaReviewedStep, createDraftHash, type MimirBetaProvenObservation, type MimirBetaPreparedCreation, type MimirBetaStageReceipt } from '../beta/review.js';
 import { canonicalizeMimirBetaCompositeComponents } from '../beta/abi.js';
 import { compileMimirBetaTransactionV1, MIMIR_BETA_TRANSACTION_V1_MAX_ACCOUNTS, MIMIR_BETA_TRANSACTION_V1_MAX_BYTES } from '../beta/transactionV1.js';
-import { measureMimirV1Transaction } from '../v1/tx.js';
+import { measureMimirV1Transaction, MimirV1CreationTooLargeError } from '../v1/tx.js';
 import { decodeMimirBetaAdminContext, decodeMimirBetaRegistryContext, decodeMimirBetaSplTokenAccount } from '../beta/context.js';
 import { FinalizedRpcReader, type MimirBetaReconciliationRpc } from '../beta/rpc.js';
 import { betaError, MimirBetaCollateralRequiredError, MimirBetaError, MimirBetaSimulationError, mimirBetaSimulationFailure, MimirBetaExpiryFinalizingError } from '../beta/errors.js';
@@ -352,11 +352,20 @@ export async function draftV1Classic(deps: V1CreationDependencies, args: Prepare
     priced = !!observed;
     return { ...(observed ? { observedPrice: Number(observed) / 2 ** 64 } : {}), ...(gap ? { observedDispersionBps: [gap.dispersionBps] } : {}) };
   };
-  const v1 = await prepareMimirV1ClassicCreation(deps.rpc as never, { programId: programOf(deps), payer: args.authority, ticker: args.ticker,
-    baseMint: args.baseMint, quoteMint: args.quoteMint, pools: args.pools, policy: args.policy, variant: args.variant ?? 'new',
-    auto: { slotMs: await sessionSlotMs(deps), observe },
-    ...(args.recipes ? { recipes: args.recipes } : {}), ...(args.temporalMode ? { temporalMode: args.temporalMode } : {}),
+  const slotMs = await sessionSlotMs(deps);
+  const creation = (pools: typeof args.pools, recipes = args.recipes) => prepareMimirV1ClassicCreation(deps.rpc as never, { programId: programOf(deps), payer: args.authority,
+    ticker: args.ticker, baseMint: args.baseMint, quoteMint: args.quoteMint, pools, policy: args.policy, variant: args.variant ?? 'new',
+    auto: { slotMs, observe }, ...(recipes ? { recipes } : {}), ...(args.temporalMode ? { temporalMode: args.temporalMode } : {}),
     cluster: deps.deployment.cluster === 'mainnet-beta' ? 'mainnet' : deps.deployment.cluster, ...(solFeed ? { solFeed } : {}) });
+  const v1 = await creation(args.pools).catch(async (error: unknown) => {
+    if (!(error instanceof MimirV1CreationTooLargeError) || args.pools.length < 2) throw error;
+    for (let k = args.pools.length - 1; k > 0; k--) {
+      const fits = await creation(args.pools.slice(0, k), args.recipes?.slice(0, k)).then(() => true, (e: unknown) => e instanceof MimirV1CreationTooLargeError ? false : null);
+      if (fits) throw new MimirV1CreationTooLargeError(error.bytes, error.keys, { pools: args.pools.length, fits: k });
+      if (fits === null) break;
+    }
+    throw error;
+  });
   const gate = await assertV1ClassicRefreshFits(deps, args, v1, solFeed, coherence, (args as PrepareSimpleFeedArgs & { refreshFitReads?: V1ClassicRefreshReads }).refreshFitReads).catch((error: unknown) => {
     if (error instanceof MimirBetaError || deps.isTransportError?.(error) || error instanceof UnpriceableFeedError) throw error;
     throw new MimirBetaError('PLAN_STALE', error instanceof Error ? error.message : String(error));

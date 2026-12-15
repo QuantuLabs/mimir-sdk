@@ -195,6 +195,12 @@ it('an N5 Classic with a Raydium CPMM row too large to create is refused with th
   const { rpc, args } = await shape(CPMM_N5, 5);
   const refused = await prepareV1SimpleFeed({ deployment, rpc, ...reach } as never, args).catch((e: unknown) => e);
   expect((refused as MimirBetaError).code).toBe('CREATION_TOO_LARGE');
+  // Measured with the same builder: its first four pools fit one creation transaction.
+  expect((refused as V1.MimirV1CreationTooLargeError).fit).toEqual({ pools: 5, fits: 4 });
+  expect((refused as Error).message).toMatch(/5 pools do not fit one creation transaction; the first 4 do: pass at most 4 pools$/);
+  const given = args as unknown as { pools: MimirBetaEligiblePool[] };
+  const four = await draftV1Classic({ deployment, rpc, ...reach } as never, { ...given, pools: given.pools.slice(0, 4) } as never);
+  expect(four.v1.plan.size.fits).toBe(true);
   expect(rpc.sendTransaction).not.toHaveBeenCalled();
 });
 

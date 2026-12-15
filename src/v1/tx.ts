@@ -16,10 +16,11 @@ import {
   type MimirV1ClassicDefinition, type MimirV1CompositeParams, type MimirV1CreateClassicAccounts, type MimirV1CreateCompositeAccounts, type MimirV1CreateHead,
 } from "./build.js";
 
-/** A shape whose single creation transaction exceeds Transaction v1 (4,096 B or 64 keys). */
+/** A shape whose single creation transaction exceeds Transaction v1 (4,096 B or 64 keys). `fit`: of `pools` given, the first `fits` do fit. */
 export class MimirV1CreationTooLargeError extends MimirBetaError {
-  constructor(readonly bytes: number | undefined, readonly keys: number) {
-    super("CREATION_TOO_LARGE", `V1 creation transaction is ${bytes ?? "unserializable"} B / ${keys} keys; Transaction v1 allows ${MIMIR_BETA_TRANSACTION_V1_MAX_BYTES} B / ${MIMIR_BETA_TRANSACTION_V1_MAX_ACCOUNTS} keys`);
+  constructor(readonly bytes: number | undefined, readonly keys: number, readonly fit?: Readonly<{ pools: number; fits: number }>) {
+    super("CREATION_TOO_LARGE", `V1 creation transaction is ${bytes ?? "unserializable"} B / ${keys} keys; Transaction v1 allows ${MIMIR_BETA_TRANSACTION_V1_MAX_BYTES} B / ${MIMIR_BETA_TRANSACTION_V1_MAX_ACCOUNTS} keys`
+      + (fit ? `. ${fit.pools} pools do not fit one creation transaction; the first ${fit.fits} do: pass at most ${fit.fits} pool${fit.fits === 1 ? "" : "s"}` : ""));
     this.name = "MimirV1CreationTooLargeError";
   }
 }

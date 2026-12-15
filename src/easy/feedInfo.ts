@@ -255,16 +255,19 @@ export function scoreFeed(input: { pools: readonly ScorePool[]; capBps?: number;
  * Auto pick: the deepest pool per exchange, the best-scoring subset; within 1 point, fewer pools. `deltas[i]` is what the score
  * becomes minus the chosen score if `candidates[i]` is added to (or removed from) the chosen set; null when not comparable. Pure: the
  * caller checks the SDK admits the set, gives each candidate the depth of the binding the SDK seals (routeable DLMM:
- * `dlmmRouteableDepth`) and the mode it will seal. Sets with an unknown depth are skipped.
+ * `dlmmRouteableDepth`) and the mode it will seal. Sets with an unknown depth, or that `admit` refuses, are skipped.
  */
-export function recommendPools<T extends ScorePool>(candidates: readonly T[], capBpsFor: (pools: readonly T[]) => number | undefined = () => undefined) {
+export function recommendPools<T extends ScorePool>(candidates: readonly T[], capBpsFor: (pools: readonly T[]) => number | undefined = () => undefined,
+  admit: (pools: readonly T[]) => boolean = () => true) {
   const score = (set: readonly T[]) => scoreFeed({ pools: set, capBps: capBpsFor(set) });
   const best = new Map<string, T>();
   for (const p of candidates) { const cur = best.get(p.exchange); if (!cur || (p.depth50Usdc ?? 0) > (cur.depth50Usdc ?? 0)) best.set(p.exchange, p); }
   const tops = [...best.values()];
   let pick: { pools: T[]; score: FeedScore } | null = null;
   for (let mask = 1; mask < 1 << tops.length; mask++) {
-    const set = tops.filter((_, i) => mask & (1 << i)); const e = score(set);
+    const set = tops.filter((_, i) => mask & (1 << i));
+    if (!admit(set)) continue;
+    const e = score(set);
     if (!e) continue;
     if (!pick || e.score > pick.score.score + 1 || (Math.abs(e.score - pick.score.score) <= 1 && set.length < pick.pools.length)
         || (e.score === pick.score.score && set.length === pick.pools.length && e.costToMove > pick.score.costToMove)) pick = { pools: set, score: e };
