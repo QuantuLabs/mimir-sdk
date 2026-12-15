@@ -130,7 +130,7 @@ export function confirmSignature(args: ConfirmSignatureArgs): Promise<SignatureO
     try {
       socket = (args.socketFactory ?? ((url) => new WebSocket(url) as unknown as Socket))(args.wsUrl);
     } catch { void poll(); return; }
-    if (args.commitment === 'finalized' && args.expired) void poll();
+    if (args.expired) void poll();
     const subscriptions = new Map<number, 'processed' | 'confirmed' | 'finalized'>(), outstanding = new Set<number>();
     const fallback = () => { if (!done) void poll(); };
     socket.onerror = fallback;
@@ -140,7 +140,7 @@ export function confirmSignature(args: ConfirmSignatureArgs): Promise<SignatureO
         outstanding.add(id);
         socket!.send(JSON.stringify({ jsonrpc: '2.0', id, method: 'signatureSubscribe', params: [args.signature, { commitment }] }));
       }
-      if (!(args.commitment === 'finalized' && args.expired)) void check();
+      if (!args.expired) void check();
     };
     socket.onmessage = ({ data }) => {
       let message: { jsonrpc?: unknown; id?: number; result?: unknown; error?: unknown; method?: string; params?: { subscription?: number; result?: { context?: { slot?: unknown }; value?: { err?: unknown } | string } } };

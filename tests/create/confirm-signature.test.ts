@@ -230,3 +230,42 @@ describe('fix6 G1/G4: partial statuses and malformed WS correlation are never co
     await expect(outcome).resolves.toBe('timeout');
   });
 });
+
+describe('a silent socket: with an expiry check, status and expiry are polled at every commitment', () => {
+  /** A socket that never opens, errors or closes; a confirmed wait, polled each second, as `submit` runs it. */
+  const silent = (over: Partial<Parameters<typeof confirmSignature>[0]>) => confirmSignature({ ...base(async () => null), pollMs: 1_000, timeoutMs: 120_000, commitment: 'confirmed', ...over });
+  it('a status readable at 2 s confirms at 2 s', async () => {
+    vi.useFakeTimers();
+    const start = Date.now();
+    let outcome: string | undefined;
+    void silent({ getStatus: async () => Date.now() - start >= 2_000 ? { err: null, confirmationStatus: 'confirmed', slot: 5 } : null, expired: async () => false }).then((o) => { outcome = o; });
+    await vi.advanceTimersByTimeAsync(1_900);
+    expect(outcome).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(outcome).toBe('confirmed');
+  });
+  it('an expired blockhash answers expired at once, with no resend', async () => {
+    vi.useFakeTimers();
+    const rebroadcast = vi.fn(async () => undefined);
+    let outcome: string | undefined;
+    void silent({ expired: async () => true, rebroadcast }).then((o) => { outcome = o; });
+    await vi.advanceTimersByTimeAsync(10);
+    expect(outcome).toBe('expired');
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(rebroadcast).toHaveBeenCalledTimes(0);
+  });
+  it('resends stop when the blockhash expires', async () => {
+    vi.useFakeTimers();
+    const rebroadcast = vi.fn(async () => undefined);
+    let expired = false, outcome: string | undefined;
+    void silent({ expired: async () => expired, rebroadcast }).then((o) => { outcome = o; });
+    await vi.advanceTimersByTimeAsync(3_500);
+    expect(rebroadcast.mock.calls.length).toBe(3);
+    expired = true;
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(outcome).toBe('expired');
+    const sent = rebroadcast.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(rebroadcast.mock.calls.length).toBe(sent);
+  });
+});
