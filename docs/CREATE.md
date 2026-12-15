@@ -20,8 +20,9 @@ Creation needs `rpc`, `dryRun` included: `new Mimir({ wallet, rpc })`.
 
 - **Each step** is built just in time. The wallet sees its exact review: simulated debit, network fee, writes, compute, size.
 - **The wallet must not change** anything but the network fee; otherwise `REVIEW_CHANGED`, and nothing is sent.
-- **Pools:** with `pools`, exactly those (each must hold the mint). Without, the SDK finds the token's pools on your RPC, checks them on chain, and picks the set the Mimir App would, possibly several pools.
+- **Pools:** with `pools`, those that can price (each must hold the mint); a pool that cannot is left out and named with its reason in `warnings` and `poolStatus`. Without, the SDK finds the token's pools on your RPC, checks them on chain, and picks the set the Mimir App would, possibly several pools.
 - **Recipes** use native-bounded on Raydium CLMM and CPMM (CPMM oracle updated within 1,800 s). Ordinary Meteora DLMM uses Default spot, which stays priced when quiet but has lower coverage. A single spot pool is ineligible for market grade. You can request DLMM native explicitly. SOL converters keep their native recipe. Neither emits retired source flag 2. Orca, DAMM v2, PumpSwap and AMM v4 keep their defaults. Automatic native pricing can fall back to spot with a reduced-security warning. Explicit native requests never switch. With discovered or supplied pools, the final recipes and any fallback must meet `require`. If the SDK cannot verify the grade or score, it returns `NO_POOL` before purchase. Unsupported interval recipes throw `NOT_SUPPORTED`.
+- **Token-2022 tokens** are read from Raydium CLMM, Meteora DLMM and PumpSwap pools, PumpSwap only when the Token-2022 token is the base; the other side is a classic SPL token. Other pools are left out with that reason.
 - **The COLA purchase** uses Jupiter's keyless `GET /swap/v2/build` (public, rate-limited). Every build is checked and simulated before you sign.
 
 ## Costs
@@ -36,6 +37,8 @@ All fees are set on chain by the protocol admin and read at each creation, so th
 | `maxRefreshFeeLamports` | Maximum Mimir refresh fee cap for the first price (from live `Registry` / `AdminConfig`; `0n` when zero) |
 | `totalLamports` | Estimated SOL sum of `steps`: rent, missing COLA ATA rent, network fees, `maxRefreshFeeLamports`, and `activationFeeLamports` (for indexes). Excludes the Jupiter SOL input for `tariffCola` and any missing WSOL ATA rent (shown in the `buy-cola` review). |
 | `warnings` | Anything worth reading before you create |
+| `mix` | The pools' distinct `venues` and correlation `domains`, each pool's normalized weight (`weightsBps`), and the lowest share of the bounded, sampled and current-point pools (`qualifiedBps`; a mixed feed publishes only above 5,000) |
+| `poolStatus` | Every pool listed or found: `eligible`, `refused` (with the reason), `unavailable` (paused, opening later, no liquidity now, or an RPC read that failed) or `not-shown` (beyond the 8 pools a search checks) |
 
 ## `createFeed` options
 
@@ -44,8 +47,9 @@ All fees are set on chain by the protocol admin and read at each creation, so th
 | `mint` | The token mint to price (required) |
 | `ticker` | Your own ticker instead of the automatic one |
 | `quote` | `"USDC"` or `"SOL"`: only use pools with that quote. With `pools`, the quote of those pools (default `"USDC"`). Without, USDC pools unless the SOL pools score at least 5 higher. |
-| `pools` | Your own pool addresses; each must hold the mint (else `NOT_FOUND`). Pools whose CREATE does not fit one transaction are refused with `INVALID_INPUT`, which gives the size, the limit and the pool to remove first; a listed pool that cannot price is named with its reason (`INVALID_INPUT`, or `NO_POOL` when none can). Default: the SDK's pick, the best-scoring set whose CREATE fits. |
+| `pools` | Your own pool addresses; each must hold the mint (else `NOT_FOUND`). Pools whose CREATE does not fit one transaction are refused with `INVALID_INPUT`, which gives the size, the limit and the pool to remove first; a listed pool that cannot price is left out and named with its reason in `warnings` and `poolStatus` (`NO_POOL` when none can). Default: the SDK's pick, the best-scoring set whose CREATE fits. |
 | `recipe` | Override the pricing recipe, one for all pools or one per pool |
+| `weights` | With `pools`, one integer from 1 to 10,000 per pool, its weight in the price. Default: equal, or, when equal weights would not always publish a mix of spot and bounded, sampled or current-point pools, weights that give the latter more than half (named in `warnings`). |
 | `require` | `"market-grade"` or `{ minScore }`: refuse a weaker pool set (`NO_POOL`) |
 | `variant` | `"new"`: create another feed even if the token has one |
 | `onStep` | Awaited progress events. `prepared` means « approve step `index` of `of` in your wallet ». |
