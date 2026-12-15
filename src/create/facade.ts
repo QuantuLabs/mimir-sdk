@@ -12,7 +12,7 @@ import { refreshInstructions } from '../easy/refresh.js';
 import { base64, fromBase64 } from '../beta/bytes.js';
 import { MimirBetaCollateralRequiredError, MimirBetaError, mimirBetaSimulationFailure } from '../beta/errors.js';
 import { MIMIR_ERROR_NAMES } from '../errorNames.js';
-import { retryOfProgramCode } from '../easy/error.js';
+import { HINTS, retryOfProgramCode } from '../easy/error.js';
 import { compileMimirBetaTransactionV1, admitMimirBetaWalletSignedTransactionV1, partiallySignMimirBetaTransactionV1 } from '../beta/transactionV1.js';
 import { createMimirBetaStageReceipt, type MimirBetaExpectedWrite, type MimirBetaPreparedStep, type MimirBetaUnsignedTransaction } from '../beta/review.js';
 import { buildMimirBetaComputeUnitLimitInstruction } from '../beta/liveAbi.js';
@@ -295,8 +295,9 @@ export const typed = (error: unknown, after?: CreateOptions['after']): never => 
       'session' in e ? { session: (e as { session: unknown }).session } : {}) : e;
   }
 };
-/** `e` with `signatures`, its other fields kept. */
-export const withSignatures = (e: MimirError, signatures: NonNullable<MimirError['signatures']>) => new MimirError(e.code, e.message, e.retry, { name: e.name, hint: e.hint,
+/** `e` with `signatures`, its other fields kept; a bare `now` hint becomes its code's own. */
+export const withSignatures = (e: MimirError, signatures: NonNullable<MimirError['signatures']>) => new MimirError(e.code, e.message, e.retry, { name: e.name,
+  hint: e.hint === HINTS.now ? undefined : e.hint,
   cause: e.cause ?? e, candidates: e.candidates, feeds: e.feeds, components: e.components, pools: e.pools, size: e.size, rows: e.rows, signatures });
 const typedError = (error: unknown): never => {
   if (error instanceof MimirError) throw error;

@@ -130,5 +130,12 @@ for (const input of inputs) {
   const exhausted = [['UNPRICEABLE', 'now', HINTS.now], 3];
   assert.deepEqual([await dry(1, {}), await dry(99, { recipe: 'native-bounded' }), await dry(99, {}), await dry(99, { require: 'market-grade' })],
     [[['planned', ['native-bounded']], 2], exhausted, exhausted, exhausted]);
+  // Once something was saved, its receipts attached, that answer keeps its own hint, which points to the resume.
+  const { withSignatures } = await import('../../src/create/facade.js');
+  busy = 99; ready = true;
+  const e = await mimir.createFeed({ mint, payer, ticker: 'ABC', quote: 'USDC', pools: [pool], dryRun: true } as never).then(() => assert.fail('planned'), (x: MimirError) => x);
+  busy = 0; ready = false;
+  const saved = withSignatures(e, [{ kind: 'buy-cola', signature: 'S', slot: '1' }]);
+  assert.deepEqual([e.hint, saved.retry, saved.hint], [HINTS.now, 'now', new MimirError('UNPRICEABLE', e.message, 'now').hint]);
 }
 console.log('auto spot keeps endpoints: ok');
