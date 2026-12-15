@@ -59,7 +59,7 @@ Display name, image and categories are managed in the [Mimir App](https://app.mi
 
 ## Index components
 
-`createIndex` takes 2 to 5 components. Each one names an existing classic (token) feed, by ticker, feed address or mint, and must resolve to a live classic feed. A one-pool feed is embedded in the index; a component with several pools is read through its published price (its snapshot), and so is a one-pool Raydium CPMM native-bounded or DUAL feed beside it. A component read this way must be active, without sampled rows, and publish in the index quote (or SOL in a USDC index). Current-point and DUAL rows qualify, and so does a feed whose ownership was transferred. One-pool and several-pool components mix in any order, and a component created by the same `createIndex` call follows the same rules.
+`createIndex` takes 2 to 5 components. Each one names an existing classic (token) feed, by ticker, feed address or mint, and must resolve to a live classic feed. A one-pool feed is embedded in the index; a component with several pools is read through its published price (its snapshot), and so is a one-pool Raydium CPMM native-bounded or DUAL feed beside it. A component read this way must be active, without sampled rows, and publish in the index quote (or SOL in a USDC index). Current-point and DUAL rows qualify, and so does a feed whose ownership was transferred. One-pool and several-pool components mix in any order.
 
 | You give | The SDK uses |
 |---|---|
@@ -71,7 +71,7 @@ A feed with several pools that cannot be read through its published price gives 
 
 Every component must have a fresh price when the index is created; otherwise the creation stops with `UNPRICEABLE` before the index is written. The COLA already bought stays in the wallet: call again with `after: error.signatures` once each component prices.
 
-Components that do not exist yet are created by `createIndex` itself, each in its own step before the index. The whole set, new components and the index, is checked before the first paid step: an index the program cannot price is refused before any component is created or COLA bought.
+`createIndex` takes existing feeds only. The `/beta` journey `prepareV1CompositeFeedJourney` also creates new components, each in its own step before the index, under the same rules. It checks the whole set, new components and the index, before the first paid step: a component the index cannot read, quotes that do not match, or a refresh that does not fit one transaction is refused before any component is created or COLA bought.
 
 | `createIndex` option | Meaning |
 |---|---|
