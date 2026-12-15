@@ -21,7 +21,7 @@ import type { MimirBetaEligiblePool } from '../beta/discovery.js';
 import { deriveMimirV1ClassicFeedId, findMimirV1AdminConfigPda, findMimirV1AssociatedTokenAddress, findMimirV1ClassicFeedPda, findMimirV1RegistryPda, findMimirV1SourceConfigAddress, findMimirV1TickerClaimPda, mimirV1CompositeRefreshFeeCap, mimirV1PointChild, planMimirV1ChildFirstRefresh } from '../v1/build.js';
 import { mimirV1RefreshComputeUnitLimit } from '../v1/cost.js';
 import { mimirV1SnapshotChildren } from '../v1/composite.js';
-import { mimirV1Mode7ChildOverLimit, mimirV1Mode7ChildRefusal } from '../v1/mode7.js';
+import { mimirV1Mode7ChildRefusal } from '../v1/mode7.js';
 import { MIMIR_FUSED_CLASSIC_TAG } from '../beta/classicExecution.js';
 import { compositeFit, noPriceWords, prepareV1SimpleFeed, prepareV1CompositeFeedJourney, observeV1Operation, PAYER_WITHOUT_SOL, type V1CreationDependencies } from './v1-create.js';
 import { prepareCollateralPurchase } from './collateral-purchase.js';
@@ -302,9 +302,6 @@ const typedError = (error: unknown): never => {
   if (error instanceof MimirBetaError && error.code === 'DLMM_POINT_UNQUALIFIED') {
     throw new MimirError('UNPRICEABLE', error.message.replace(/^DLMM_POINT_UNQUALIFIED:/, ''), 'later', { cause: error,
       hint: 'The pool cannot publish a current point now (market state): retry later, or pass recipe: "native-bounded" or "default".' });
-  }
-  if (error instanceof MimirBetaError && (error.code === 'CREATION_TOO_LARGE' || error.code === 'TRANSACTION_TOO_LARGE' || error.code === 'COMPOSITE_CHILD_MULTI_ROW')) {
-    throw new MimirError(error.code, error.message.replace(/^[A-Z_]+:/, ''), 'never', { cause: error, ...error.details });
   }
   if (error instanceof MimirBetaError && error.code === 'INVALID_ARGUMENT') {
     const reason = error.message.replace(/^INVALID_ARGUMENT:/, ''), mint = /^(base|quote) mint address invalid$/.exec(reason);
@@ -811,10 +808,11 @@ export type CompositePlan = { kind: 'composite'; args: CompositeArgs; feed: stri
    *  classic with a current-point or DUAL row, refreshed in the index's own transaction (`mimirV1PointChild`). */
   components: { feed: string; feedId: string; ticker: string; quantityX64: bigint; snapshot?: true; point?: true }[]; steps: PlannedStep[]; prompts: number; totalLamports: bigint;
   activationFeeLamports: bigint; maxRefreshFeeLamports?: bigint; warnings: string[]; accounts?: CompositeAccounts;
-  /** The transaction-level error of a simulated refresh or first price at planning (a payer without SOL): no verdict, so a paid step is refused until planned again. */
+  /** Its payer has no SOL to simulate the first price, so the plan has no verdict yet (plan again once funded; the session route asks its owner's wallet).
+   *  Any other missing verdict is named in `warnings`. */
   unchecked?: string } & Tariff;
-/** Accounts locked by CREATE + first price in one transaction and by the refresh alone. `split`: CREATE, then the first price, one more approval. */
-/** `limits`: the index's per-component caps, checked against each snapshot child's simulated price before a split-mode purchase and CREATE. */
+/** Accounts locked by CREATE + first price in one transaction and by the refresh alone. `split`: CREATE, then the first price, one more approval.
+ *  `limits`: the index's per-component caps. */
 export type CompositeAccounts = { createAndPrice: number; refresh: number; limit: number; mode: 'single' | 'split'; limits?: Mode7Limits };
 
 const Q64 = 1n << 64n;

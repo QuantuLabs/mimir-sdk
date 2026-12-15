@@ -487,7 +487,7 @@ export function planMimirV1ChildFirstRefresh(childIxs: readonly (readonly MimirB
   maxKeys = 64, alongside: readonly MimirBetaInstruction[] = [], point: readonly boolean[] = []): MimirBetaInstruction[][] {
   const size = (ixs: readonly MimirBetaInstruction[], last = false) => {
     const m = measureMimirV1Transaction(payer, last ? [...ixs, ...alongside] : ixs);
-    return { keys: m.keys, bytes: m.bytes ?? null, maxKeys, maxBytes: MIMIR_BETA_TRANSACTION_V1_MAX_BYTES, fits: m.fits && m.keys <= maxKeys };
+    return { keys: m.keys, bytes: m.bytes ?? null, fits: m.fits && m.keys <= maxKeys };
   };
   const tooLarge = (what: string, s: ReturnType<typeof size>, components: readonly (string | undefined)[]): never => betaError("TRANSACTION_TOO_LARGE",
     `${what}: ${s.keys} keys${s.bytes === null ? "" : ` and ${s.bytes} bytes`}; a transaction allows ${maxKeys} keys and ${MIMIR_BETA_TRANSACTION_V1_MAX_BYTES} bytes`, undefined,

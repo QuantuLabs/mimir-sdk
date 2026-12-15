@@ -231,7 +231,7 @@ export class Mimir {
         if (refused && attempt === 0) { firstCustom = custom; continue attempts; }
         const what = last ? "the signed transaction" : "a signed child refresh";
         if (refused?.err && custom !== undefined && custom === firstCustom && [3, 24, 46].includes(custom))
-          throw new MimirError(custom, `${what} is refused again after a rebuild (${(await import("./errors.js")).MIMIR_ERROR_NAMES[custom]}); it was not sent${paid()}`, "never", { name: `Custom${custom}`, cause: refused.err,
+          throw new MimirError(custom, `${what} is refused again after a rebuild (${(await import("./errorNames.js")).MIMIR_ERROR_NAMES[custom]}); it was not sent${paid()}`, "never", { name: `Custom${custom}`, cause: refused.err,
             hint: "It stays refused while a pool or bin array is writable in your instructions, a Token-2022 fee is above 100 bps, or a tag 91 sits next to a registry writer." });
         if (refused?.err) throw new MimirError("PLAN_STALE", `${what} no longer simulates (${json(refused.err)}); it was not sent${paid()}`, "now");
         if (refused) throw new MimirError("PLAN_STALE", `${refused.drift}; it was not sent${paid()}`, "now");

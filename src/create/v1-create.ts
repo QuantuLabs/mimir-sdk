@@ -564,7 +564,7 @@ async function simulateFirstPrice(deps: V1CreationDependencies, ticker: string, 
     return data ? Uint8Array.from(atob(data), (c) => c.charCodeAt(0)) : { unchecked: 'its simulation returned no account' };
   };
   const out = await run([]);
-  if (out instanceof Uint8Array || out === 'split' || !('create' in out) || !lend?.amountRaw || !core.length) return out instanceof Uint8Array || out === 'split' ? out : { unchecked: out.unchecked };
+  if (out instanceof Uint8Array || out === 'split' || !('create' in out) || !lend?.amountRaw || !core.length) return out;
   const loans = await lending(deps, authority, lend, [...funding, ...core, refresh]);
   if (typeof loans === 'string') return { unchecked: `${out.unchecked}; ${loans}` };
   let why = '';
@@ -572,7 +572,7 @@ async function simulateFirstPrice(deps: V1CreationDependencies, ticker: string, 
     const lent = await run(pre);
     if (lent instanceof Uint8Array) return lent;
     if (lent === 'split') return { unchecked: `${out.unchecked}; with COLA lent, its simulation is too large` };
-    if (!('loan' in lent)) return { unchecked: lent.unchecked };
+    if (!('loan' in lent)) return lent;
     why = lent.unchecked;
   }
   return { unchecked: `${out.unchecked}; ${why}` };
