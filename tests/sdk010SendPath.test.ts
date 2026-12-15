@@ -16,15 +16,19 @@ const tx = async (label: string, kids: number[], tag: number, fee: bigint, extra
 
 type Tx = Awaited<ReturnType<typeof tx>>;
 let plans: (() => Promise<Tx & { pre: Tx[]; childAgeSlots: number }>)[] = [];
-let sims: unknown[] = [], outcomes: string[] = [], regFee = 5_000, slot = 100n, debits: bigint[] = [];
+let sims: unknown[] = [], outcomes: string[] = [], regFee = 5_000, slot = 100n, debits: bigint[] = [], kit = false;
 const events: string[] = [], sent: string[] = [];
 const facadeUrl = new URL("../src/create/facade.ts", import.meta.url), facade = await import(facadeUrl.href);
+// With `kit`, the simulation goes through the real Kit RPC and its JSON decoder.
+const real = facade.facadeRpc("http://rpc");
+globalThis.fetch = (async (_url: unknown, init: { body: string }) => { events.push("sim"); return new Response(JSON.stringify({ jsonrpc: "2.0", id: JSON.parse(init.body).id,
+  result: { context: { slot: 100 }, value: { err: sims.shift() ?? null, logs: [], accounts: null } } }), { headers: { "content-type": "application/json" } }); }) as never;
 mock.module(facadeUrl.href, { namedExports: { ...facade,
   freshPriceTransaction: async () => { events.push("build"); return plans.shift()!(); },
   admitSigned: async (t: Tx) => ({ signature: t.label }),
   submit: async (_r: unknown, _w: unknown, _s: unknown, signature: string) => { events.push(`submit:${signature}`); sent.push(signature); return { outcome: outcomes.shift() ?? "confirmed", slot }; },
   facadeRpc: () => ({
-    simulateTransaction: () => ({ send: async () => { events.push("sim"); return { value: { err: sims.shift() ?? null, accounts: [{ lamports: 1_000_000_000n - (debits.shift() ?? 0n) }] } }; } }),
+    simulateTransaction: (...a: unknown[]) => kit ? real.simulateTransaction(...a) : ({ send: async () => { events.push("sim"); return { value: { err: sims.shift() ?? null, accounts: [{ lamports: 1_000_000_000n - (debits.shift() ?? 0n) }] } }; } }),
     getBalance: () => ({ send: async () => ({ value: 1_000_000_000n }) }),
     getAccountInfo: () => ({ send: async () => { events.push("reg"); return { value: { data: [v1RegistryAccount(regFee).data, "base64"] } }; } }),
     getSlot: () => ({ send: async () => slot }),
@@ -37,7 +41,7 @@ const wallet = { address: payer, sign: async (step: { index: number; of: number;
   return step.transaction.serializedTransaction;
 } };
 const mimir = new Mimir({ wallet, rpc: "http://rpc" });
-const reset = () => { events.length = 0; sent.length = 0; reviews.length = 0; sims = []; outcomes = []; regFee = 5_000; slot = 100n; debits = []; };
+const reset = () => { events.length = 0; sent.length = 0; reviews.length = 0; sims = []; outcomes = []; regFee = 5_000; slot = 100n; debits = []; kit = false; };
 const plan = (pre: [string, number[], bigint][], last: [number[], bigint], extra?: string) => async () =>
   Object.assign(await tx("last", last[0], 87, last[1], extra), { pre: await Promise.all(pre.map(([l, k, f]) => tx(l, k, 89, f))), childAgeSlots: 16 });
 const out: Record<string, unknown> = {};
@@ -105,6 +109,12 @@ plans = [plan([], [[1], 0n]), plan([], [[1], 0n])];
 const again = await mimir.sendWithFreshPrice("IDX", []).then(() => null, (e: { code: unknown; retry: string; message: string; cause?: unknown }) => e);
 assert.deepEqual([again?.code, again?.retry, again?.message, again?.cause, sent], [46, "never", "the signed transaction is refused again after a rebuild (InvalidSourceConfig); it was not sent",
   { InstructionError: [0, { Custom: 46 }] }, []]);
+
+// 10. The same refusal read through the Kit decoder (each JSON number a bigint): still Mimir's own window code, refused again.
+reset(); kit = true; sims = [{ InstructionError: [0, { Custom: 46 }] }, { InstructionError: [0, { Custom: 46 }] }];
+plans = [plan([], [[1], 0n]), plan([], [[1], 0n])];
+const decoded = await mimir.sendWithFreshPrice("IDX", []).then(() => null, (e: { code: unknown; retry: string; message: string }) => e);
+assert.deepEqual([decoded?.code, decoded?.retry, decoded?.message, sent], [46, "never", "the signed transaction is refused again after a rebuild (InvalidSourceConfig); it was not sent", []]);
 
 console.log(JSON.stringify(out, null, 1));
 console.log("sendPath PoC: done");

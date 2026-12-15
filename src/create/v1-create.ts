@@ -546,18 +546,18 @@ async function simulateFirstPrice(deps: V1CreationDependencies, ticker: string, 
     if (!tx) return 'split' as const;
     const { value } = await (deps.rpc as unknown as SimulationRpc).simulateTransaction(btoa(String.fromCharCode(...tx.serializedTransaction)), { commitment: 'confirmed',
       encoding: 'base64', sigVerify: false, replaceRecentBlockhash: true, accounts: { encoding: 'base64', addresses: [target] } }).send();
-    const failed = (value.err as { InstructionError?: readonly [number, unknown] } | null)?.InstructionError;
+    const failed = (value.err as { InstructionError?: readonly [unknown, unknown] } | null)?.InstructionError;
     if (value.err && (failed?.[1] === 'ComputationalBudgetExceeded'
       || (Array.isArray(value.logs) && value.logs.some((log) => /exceeded CUs meter|Computational budget exceeded/.test(String(log)))))) return 'split' as const;
-    if (value.err && !failed) {
-      if (/BlockhashNotFound|AccountInUse/.test(json(value.err))) throw new MimirError('PLAN_STALE', `${ticker}: its first price could not be simulated now (${json(value.err)}). Nothing was sent.`, 'now', { cause: value.err });
-      return { unchecked: /AccountNotFound|InsufficientFundsForFee/.test(json(value.err)) ? PAYER_WITHOUT_SOL : `its simulation fails (${json(value.err)})` };
-    }
-    if (value.err && failed![0] < funding.length) return { unchecked: `${lender!.payer} cannot lend ${lender!.lamports} lamports to its simulation (${json(failed![1])})` };
-    if (value.err && failed![0] < funding.length + pre.length) return { unchecked: `its COLA loan fails in simulation (${json(failed![1])})`, loan: true };
-    if (value.err && failed![0] !== tx.instructions.length - 1) return { unchecked: `${pre.length ? 'with COLA lent, ' : ''}its CREATE fails in simulation (${json(failed![1])})`, create: true };
     if (value.err) {
-      const why = mimirBetaSimulationFailure(value.err, value.logs, programOf(deps), tx.instructions);
+      const why = mimirBetaSimulationFailure(value.err, value.logs, programOf(deps), tx.instructions), at = why.instructionIndex;
+      if (at === null) {
+        if (/BlockhashNotFound|AccountInUse/.test(json(value.err))) throw new MimirError('PLAN_STALE', `${ticker}: its first price could not be simulated now (${json(value.err)}). Nothing was sent.`, 'now', { cause: value.err });
+        return { unchecked: /AccountNotFound|InsufficientFundsForFee/.test(json(value.err)) ? PAYER_WITHOUT_SOL : `its simulation fails (${json(value.err)})` };
+      }
+      if (at < funding.length) return { unchecked: `${lender!.payer} cannot lend ${lender!.lamports} lamports to its simulation (${json(failed![1])})` };
+      if (at < funding.length + pre.length) return { unchecked: `its COLA loan fails in simulation (${json(failed![1])})`, loan: true };
+      if (at !== tx.instructions.length - 1) return { unchecked: `${pre.length ? 'with COLA lent, ' : ''}its CREATE fails in simulation (${json(failed![1])})`, create: true };
       throw new UnpriceableFeedError(`${ticker}: its first price fails (${programWords(why)}). Choose other pools. Nothing was sent.`, { cause: json(value.err), ...programRetry(why.customCode) });
     }
     const data = value.accounts?.[0]?.data[0];

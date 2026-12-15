@@ -786,6 +786,47 @@ test('an index plan through the real journey and gate: a conditioned component i
   assert.deepEqual(refused(e), ['UNPRICEABLE', 'never', true, [named[0]![0]]]);
 });
 
+test('a component refresh the program refuses, read through the Kit decoder (each number a bigint), fails as that refresh with its program retry, never as a CREATE', async (t) => {
+  const { store } = await classicCase(23);
+  const ids = [addr(60), addr(61)];
+  for (const id of ids) await classicAt(store, id);
+  const feeds = await Promise.all(ids.map(async (id) => (await V1.findMimirV1ClassicFeedPda(programId, id))[0] as string));
+  const { rpc } = await chain(store, 10_000n);
+  const Policy = await import('../../src/create/policy.js');
+  t.mock.module(new URL('../../src/create/policy.ts', import.meta.url).href, { namedExports: { ...Policy, MIMIR_MAINNET_COLLATERAL_MINT: cola,
+    MIMIR_MAINNET_DEPLOYMENT: { ...Policy.MIMIR_MAINNET_DEPLOYMENT, mimirProgramId: programId } } });
+  t.mock.module(new URL('../../src/v1/refresh.ts', import.meta.url).href, { namedExports: { ...await import('../../src/v1/refresh.js'),
+    mimirV1RowVectors: async (_c: unknown, rows: never) => rowVectors(rows) } });
+  t.mock.module(new URL('../../src/create/collateral-purchase.ts', import.meta.url).href, { namedExports: {
+    prepareCollateralPurchase: async () => { throw new Error('purchase boundary'); } } });
+  t.mock.method(globalThis, 'fetch', async (_url: unknown, init: { body: string }) => {
+    const { id, method, params } = JSON.parse(init.body);
+    const result = await (rpc as Record<string, (...a: unknown[]) => { send: () => Promise<unknown> }>)[method]!(...params).send();
+    return new Response(JSON.stringify({ jsonrpc: '2.0', id, result }, (_, v) => typeof v === 'bigint' ? Number(v) : v), { headers: { 'content-type': 'application/json' } });
+  });
+  // The first component's own refresh is its transaction's last instruction and fails with `custom`; the index's own simulation gives no account.
+  let custom = 0;
+  const gate = rpc.simulateTransaction;
+  rpc.simulateTransaction = ((wire: string, c?: { accounts?: { addresses: readonly Address[] } }) => {
+    const at = c?.accounts?.addresses[0];
+    if (at === feeds[0]) {
+      const last = getCompiledTransactionMessageDecoder().decode(Buffer.from(wire, 'base64')).instructionHeaders.length - 1;
+      return { send: async () => ({ context: { slot: 1525n }, value: { err: { InstructionError: [last, { Custom: custom }] }, logs: [] } }) };
+    }
+    return at && !feeds.includes(at) ? { send: async () => ({ context: { slot: 1525n }, value: { err: null, logs: [], accounts: [null] } }) } : gate(wire, c as never);
+  }) as never;
+  const { planComposite } = await import(new URL('../../src/create/facade.ts?codes', import.meta.url).href) as typeof import('../../src/create/facade.js');
+  const got = [];
+  for (const code of [15, 35, 46, 93, 10]) {
+    custom = code;
+    const e = await planComposite({ payer, quote: 'USDC', rpc: 'http://127.0.0.1:1', ticker: 'PAIR', components: ids.map((feed) => ({ feed, quantity: '1' })) })
+      .then((p) => ({ steps: p.steps.map((s) => s.kind), warnings: p.warnings }), (x) => x);
+    got.push([e.code, e.retry, e.components, /its CREATE fails/.test(`${e.message} ${e.warnings}`)]);
+  }
+  assert.deepEqual(got, [['UNPRICEABLE', 'now'], ['UNPRICEABLE', 'never'], ['UNPRICEABLE', 'now'], ['UNPRICEABLE', 'later'], ['UNPRICEABLE', 'never']]
+    .map(([code, retry]) => [code, retry, [feeds[0]], false]));
+});
+
 it('S3 the facade plan reads its tariff from the AdminConfig account, and the split starts on that full-purchase plan', async () => {
   const { mock } = await import('node:test'), { fakeRpc } = await import('../mimir/fixtures.js'), Policy = await import('../../src/create/policy.js');
   const Discovery = await import('../../src/create/discovery.js');

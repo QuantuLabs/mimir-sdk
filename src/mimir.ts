@@ -226,8 +226,8 @@ export class Mimir {
       }
       for (const [i, { tx, wire, signature }] of signed.entries()) {
         const last = i === signed.length - 1, refused = await refusal(tx, wire);
-        const [at, e] = (refused?.err as { InstructionError?: [number, { Custom?: number }] } | undefined)?.InstructionError ?? [];
-        const custom = tx.instructions[at ?? -1]?.programAddress === mimirId ? e?.Custom : undefined;
+        const [at, e] = (refused?.err as { InstructionError?: [number | bigint, { Custom?: number | bigint }] } | undefined)?.InstructionError ?? [];
+        const custom = tx.instructions[Number(at ?? -1)]?.programAddress === mimirId && e?.Custom !== undefined ? Number(e.Custom) : undefined;
         if (refused && attempt === 0) { firstCustom = custom; continue attempts; }
         const what = last ? "the signed transaction" : "a signed child refresh";
         if (refused?.err && custom !== undefined && custom === firstCustom && [3, 24, 46].includes(custom))
