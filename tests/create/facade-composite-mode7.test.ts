@@ -4,6 +4,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { mock } from 'node:test';
 import { getAddressDecoder, getAddressEncoder, type Address } from '@solana/kit';
+import * as Purchase from '../../src/create/collateral-purchase.js';
+import { InsufficientSolError } from '../../src/create/errors.js';
 import * as V1Create from '../../src/create/v1-create.js';
 import * as Decoders from '../../src/v1/decoders.js';
 import * as K from '../../src/v1/layout/classic.js';
@@ -16,12 +18,19 @@ mock.module(new URL('../../src/v1/decoders.ts', import.meta.url).href, { namedEx
   const v1 = Decoders.decodeV1ClassicFeed(data, address);
   return rows[address] ? { ...v1, header: { ...v1.header, n: rows[address]! }, owner: { ...v1.owner, identityAsset: null } } : v1;
 } } });
-let journeys = 0, cap = 1_000, idxIx: unknown;
+let journeys = 0, cap = 1_000, idxIx: unknown, simErr: unknown = null, rootReady = false;
 mock.module(new URL('../../src/create/v1-create.ts', import.meta.url).href, { namedExports: { ...V1Create,
   compositeFit: async () => ({ createAndPrice: 40, refresh: 0, limit: 64, mode: 'split', maxComponentConfidenceBps: cap, refreshInstruction: idxIx }),
-  prepareV1CompositeFeedJourney: async () => { journeys++; throw new MimirBetaCollateralRequiredError({ authority: payer, mint: 'CoLAyH8CRuBLyr2BRDozka3dJ5XH97BSa6WpZL9NAqWL',
+  prepareV1CompositeFeedJourney: async () => { journeys++;
+    if (rootReady) return { root: { feed: composite, feedId: payer }, next: { operationId: 'root', preparedStep: {} } } as never;
+    throw new MimirBetaCollateralRequiredError({ authority: payer, mint: 'CoLAyH8CRuBLyr2BRDozka3dJ5XH97BSa6WpZL9NAqWL',
     tokenAccount: payer, decimals: 6, requiredAmountRaw: 1n, balanceRaw: 0n, shortfallRaw: 1n, accountMissing: false, draftHash: 'd', maxRefreshFeeLamports: 30n, refreshRows: 3,
     fundingCosts: { totalLamports: 1_000n, protocolFeeLamports: 0n }, compositeJourney: { root: { feed: composite, feedId: payer } } } as never); } } });
+mock.module(new URL('../../src/create/collateral-purchase.ts', import.meta.url).href, { namedExports: { ...Purchase, prepareCollateralPurchase: async () => {
+  if (simErr) throw new InsufficientSolError(1n, 0n);
+  return { transaction: { messageHash: 'h', config: { computeUnitLimit: 1 }, serializedTransaction: new Uint8Array(1) }, inputLamports: 1n, networkFeeLamports: 1n,
+    ataRentLamports: 0n, simulationSlot: 1n, minimumOutputRaw: 1n };
+} } });
 const key = (i: number) => getAddressDecoder().decode(Uint8Array.from({ length: 32 }, (_, j) => j < 2 ? (i >> (8 * j)) & 0xff : 7));
 const ix = (tag: number, feed: string, base: number, width = 40) => ({ programAddress: 'hBYrGHXVCQsnduDERkVnViCXNYawpHCvN5y3GsMiMiR', data: Uint8Array.of(tag),
   accounts: [feed, ...Array.from({ length: width }, (_, i) => key(base + i))].map((address) => ({ address, isSigner: false, isWritable: false })) });
@@ -50,7 +59,6 @@ const accounts = new Map<string, Uint8Array>(Object.values(feeds).map((f, i) => 
 for (const [t, f] of Object.entries(feeds)) accounts.set((await findMimirV1TickerClaimPda(program, t))[0], claimOf(f));
 const wire = (data?: Uint8Array) => data ? { owner: program, executable: false, lamports: 1, rentEpoch: 0, space: data.length, data: [Buffer.from(data).toString('base64'), 'base64'] } : null;
 const methods: string[] = [];
-let simErr: unknown = null;
 globalThis.fetch = (async (_u: unknown, init: { body: string }) => { const { id, method, params } = JSON.parse(init.body); methods.push(method);
   const value = method === 'getFeeForMessage' ? 5000 : method === 'getLatestBlockhash' ? { blockhash: '11111111111111111111111111111111', lastValidBlockHeight: 99 }
     : method === 'simulateTransaction' ? { err: simErr, unitsConsumed: 1000, accounts: (params[1].accounts?.addresses ?? []).map((a: string) => wire(accounts.get(a) ?? new Uint8Array(8))) }
@@ -120,16 +128,23 @@ assert.ok(!methods.includes('sendTransaction'));
 confidence = 50;
 console.log('mode-7 snapshot interval refused: ok');
 
-// A payer without SOL: no component refresh can be simulated, the plan is unchecked and prepares no paid step.
+// A payer without SOL when the plan is made: no component refresh can be simulated and the plan holds that error. Still unfunded, a paid
+// step fails on its own funding; once funded, each paid step is refused until planned again.
 simErr = 'AccountNotFound';
 {
   const p = await planComposite(args);
-  assert.deepEqual([p.unchecked, p.steps.slice(0, 2).map((s) => s.kind)], [true, ['buy-cola', 'create']]);
-  for (const i of [0, 1]) await assert.rejects(prepareComposite(p, i), (e: { code?: string; message: string }) => e.code === 'PLAN_STALE' && /plan again/.test(e.message));
+  assert.deepEqual([p.unchecked, p.steps.slice(0, 2).map((s) => s.kind)], ['"AccountNotFound"', ['buy-cola', 'create']]);
+  await assert.rejects(prepareComposite(p, 0), (e: { code?: string }) => e.code === 'INSUFFICIENT_SOL');
+  simErr = null;
+  const stale = (e: { code?: string; message: string }) => e.code === 'PLAN_STALE' && /could not be simulated when planned \("AccountNotFound"\); plan again/.test(e.message);
+  await assert.rejects(prepareComposite(p, 0), stale);
+  rootReady = true;
+  await assert.rejects(prepareComposite(p, 1), stale);
+  rootReady = false;
+  const again = await planComposite(args);
+  assert.deepEqual([again.unchecked, (await prepareComposite(again, 0)).kind], [undefined, 'buy-cola']);
 }
-simErr = null;
-assert.equal((await planComposite(args)).unchecked, undefined);
-console.log('mode-7 unchecked plan refused before any paid step: ok');
+console.log('mode-7 unchecked plan refused at its paid steps once funded: ok');
 
 // runPlan: a child-price step lands at `confirmed` (the index must follow within K slots), every other step at `finalized`.
 {
