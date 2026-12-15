@@ -48,6 +48,12 @@ const index = await decodePrice(account("EjccovzYj9TW7xAYRV13TLPdqzFtfBgpprshXos
 assert.deepEqual([index.ticker, index.kind, index.status, index.components?.length], ["LAPEACE", "index", "fresh", 3]);
 assert.ok(index.components!.every((c) => feeds.includes(c.feed) && c.quantity > 0));
 assert.deepEqual([sol.mode, index.mode], ["standard", "current-point"]);
+// A current-point index is fresh only at its publication slot S: at S + 1, inside its validity window, it needs a refresh. A standard index
+// (BTCVSETH) stays fresh over its window; the age still counts from the oldest component.
+const pointNext = await decodePrice(account("EjccovzYj9TW7xAYRV13TLPdqzFtfBgpprshXos2T6J1"), { slot: 461584945n });
+const standard = await decodePrice(account("JCHDkXTgSiA2ukZugSb13rhxeWmZg7PhTx3ChGF12Hj7"), { slot: 461697908n });
+assert.deepEqual([pointNext.mode, pointNext.status, pointNext.validUntilSlot > 461584945n, pointNext.ageSlots, standard.mode, standard.status, standard.ageSlots],
+  ["current-point", "needs-refresh", true, 1n, "standard", "fresh", 1n]);
 
 // Degraded: the program's carry of SOL keeps the old price and valid_until; never "fresh", even inside that window.
 const degradedSol = account(SOL);

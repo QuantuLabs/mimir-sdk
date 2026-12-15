@@ -40,9 +40,9 @@ export type Price = {
   /** The exponent of `mantissa`; on a converted price (`mantissa` null), of `native.mantissa`. */
   exponent: number;
   /**
-   * "fresh": a Fresh publication valid at the read slot.
-   * "needs-refresh": the last Fresh publication, past its validity window. To use it onchain, put the refresh in the same
-   *   transaction (`withFreshPrice`).
+   * "fresh": a Fresh publication valid at the read slot; for a current-point index, published at the read slot.
+   * "needs-refresh": the last Fresh publication, past its validity window (a current-point index: from the next slot). To use it
+   *   onchain, put the refresh in the same transaction (`withFreshPrice`).
    * "degraded": a Degraded carry of the last good price, or a price whose quote asset is off peg or unknown: display it, do
    *   not trade on it.
    * "none": no price.
@@ -197,7 +197,8 @@ export async function decodePrice(account: MimirAccount, ctx: { slot: bigint | n
   if (feed.header.status !== C.STATUS_ACTIVE || s.revision === 0n) return none;
   decode(() => validateCompositePrefix(data));
   if (s.status === 1 && s.priceState === MIMIR_PRICE_STATE.NO_PRICE) return none;
-  const status = s.status === 1 || s.quoteStatus !== 0 ? "degraded" : isFreshAt(q, { revision: s.revision, quoteStatus: s.quoteStatus }, readSlot) ? "fresh" : "needs-refresh";
+  const now = mode !== "current-point" || s.snapshotSlot === readSlot;
+  const status = s.status === 1 || s.quoteStatus !== 0 ? "degraded" : now && isFreshAt(q, { revision: s.revision, quoteStatus: s.quoteStatus }, readSlot) ? "fresh" : "needs-refresh";
   return { ...base, ...priceFields(status, q, readSlot, q.slot), confidenceBps: s.confidenceBps, dispersionBps: s.dispersionBps };
 }
 
