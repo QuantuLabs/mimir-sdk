@@ -4,7 +4,7 @@ import { mock } from 'node:test';
 import { bytesAddress } from '../../src/beta/bytes.js';
 import { MIMIR_COND, predictMimirDegradedSnapshot } from '../../src/liveness.js';
 import { decodeMimirFusedClassicData } from '../../src/beta/classicExecution.js';
-import type { FeedPlan } from '../../src/create/facade.js';
+import type { CompositePlan, FeedPlan } from '../../src/create/facade.js';
 import { findMimirV1RegistryPda } from '../../src/v1/build.js';
 import { prepareMimirV1ClassicRefresh } from '../../src/v1/refresh.js';
 import { staticConnection, v1RegistryAccount } from '../helpers/staticConnection.js';
@@ -14,7 +14,7 @@ const f = JSON.parse(readFileSync(new URL('../fixtures/v1Refresh/sol_usdc_clmm.j
 const current = JSON.parse(readFileSync(new URL('../fixtures/hbyr/accounts.json', import.meta.url), 'utf8'));
 const feed = 'F5fXuWuVFwBF3eBVtFkxXS5PMY651uVQ1bL4W4mse5Qj';
 const fresh = { owner: current.program, executable: false, data: [current.accounts[feed].data, 'base64'] };
-let post: typeof fresh | null = fresh;
+let post: typeof fresh | null = fresh, checked = feed;
 let bank = 460423200;
 const [registry] = await findMimirV1RegistryPda(f.programId), payer = bytesAddress(new Uint8Array(32).fill(7));
 const plan: FeedPlan = { kind: 'feed', args: { payer, rpc: 'http://127.0.0.1:1', ticker: 'ABC', baseMint: payer, quote: 'USDC' },
@@ -34,7 +34,7 @@ mock.method(globalThis, 'fetch', async (_url: unknown, init: { body: string }) =
   assert.ok(Object.hasOwn(responses, method), method);
   let value = responses[method];
   if (method === 'simulateTransaction' && params[1]?.accounts) {
-    assert.deepEqual(params[1].accounts, { encoding: 'base64', addresses: [feed] });
+    assert.deepEqual(params[1].accounts, { encoding: 'base64', addresses: [checked] });
     value = { ...value as object, accounts: [post] };
   }
   return Response.json({ jsonrpc: '2.0', id, result: { context: { slot: bank }, value } });
@@ -85,4 +85,28 @@ for (const [err, code, retry, words] of [['BlockhashNotFound', 'PLAN_STALE', 'no
     refused.cause], [code, retry, true, err]);
 }
 responses.simulateTransaction = { err: null, unitsConsumed: 151390 };
+// An existing index (LAPEACE: GIGA, CHILLGUY, HAPPY and its SOL conversion) whose first price would not publish: each row it marks and its SOL
+// conversion are refused once each, by address and in words, against the index account's own limits (300 bps confidence).
+const index = 'EjccovzYj9TW7xAYRV13TLPdqzFtfBgpprshXos2T6J1', raw = Uint8Array.from(Buffer.from(current.accounts[index].data, 'base64'));
+const { decodeV1CompositeFeed } = await import('../../src/v1/decoders.js'), X = await import('../../src/v1/layout/composite.js');
+const { V1Layout } = await import('../../src/v1/index.js'), { MAINNET_RING, ringWith } = await import('./first-price-sim.js'), { getAddressDecoder } = await import('@solana/kit');
+const lapeace = decodeV1CompositeFeed(raw, index as never), limit = lapeace.config.maxComponentConfidenceBps;
+const [giga, chillguy, happy] = ['8SxMpZ2zJmZnvN9m8rnLKkszKkJS6SCUNe5JgN3LFaaa', 'HC3iSe3fYdFmy5Y6d2TRtDWbCf7pj2NppPJoihonK1QS', 'BrMeeDN4u4eV2TnNCpNBX7yKqdsKacFg43Hy84UWe9TB'];
+const components = [giga, chillguy, happy].map((f, i) => ({ feed: f!, feedId: getAddressDecoder().decode(lapeace.config.components[i]!.feedId), ticker: ['GIGA', 'CHILLGUY', 'HAPPY'][i]!, quantityX64: 1n }));
+const indexPlan: CompositePlan = { kind: 'composite', args: { payer, rpc: 'http://127.0.0.1:1', ticker: 'LAPEACE', quote: 'USDC', components: [] }, feed: index,
+  feedId: index, ticker: 'LAPEACE', components: components.reverse(), steps: [{ kind: 'first-price', costLamports: 0n }], prompts: 1, totalLamports: 0n,
+  activationFeeLamports: 0n, warnings: [], tariffColaRaw: 0n, tariffCola: '0' };
+const degradedIndex = Uint8Array.from(raw), view = new DataView(degradedIndex.buffer);
+degradedIndex[X.CSP_STATUS] = 1; view.setUint16(X.CSP_CONDITIONS, MIMIR_COND.PAUSED | MIMIR_COND.NOT_READY, true); degradedIndex[X.CSP_CONDITIONED_ROWS] = 0b11 | 0x80;
+degradedIndex.set(ringWith(MAINNET_RING, { confidenceBps: limit + 1 }), lapeace.rows[0]!.ring.byteOffset);
+view.setUint16(lapeace.rows[1]!.ring.byteOffset + 108, MIMIR_COND.PAUSED, true); degradedIndex[lapeace.rows[1]!.ring.byteOffset + 110] = 1;
+view.setUint16(lapeace.converter!.snapshot.byteOffset + V1Layout.OFFSET_CONFIDENCE_BPS, limit + 1, true);
+post = { ...fresh, data: [Buffer.from(degradedIndex).toString('base64'), 'base64'] };
+checked = index;
+const { prepareCompositeStep } = await import('../../src/create/index.js');
+const refusedIndex = await prepareCompositeStep(indexPlan, 0).catch((e) => e);
+assert.deepEqual([refusedIndex.code, refusedIndex.retry, refusedIndex.message, refusedIndex.components], ['UNPRICEABLE', 'later',
+  `LAPEACE exists without a price yet: its first price would not publish now (GIGA: pool confidence 3.01% · limit 3%; CHILLGUY: pool paused; SOL (SOL conversion): confidence 3.01% · limit 3%). Call again with after: error.signatures to give it its first price; nothing is bought or created again.`,
+  [giga, chillguy, feed]]);
+assert.equal(happy, components.find((k) => k.ticker === 'HAPPY')!.feed);
 console.log('first-price gate: ok');

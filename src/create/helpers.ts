@@ -56,7 +56,8 @@ const CONDITION_WORDS: readonly (readonly [number, string])[] = [
   [MIMIR_COND.TOKEN_PROFILE, 'token transfer fee above the limit'], [MIMIR_COND.SCALE_UNREPRESENTABLE, 'price outside the representable range']];
 /** Source conditions (`MIMIR_COND` bits) in words, one phrase per bit. */
 export const conditionWords = (bits: number) => CONDITION_WORDS.filter(([bit]) => bits & bit).map(([, words]) => words).join(', ');
-const stampCond = (ring: Uint8Array) => { try { return readMimirRingStamp(ring).cond; } catch { return 0; } };
+/** A ring's stamped source conditions (`MIMIR_COND` bits), also on a never-priced ring; 0 when clean or unreadable. */
+export const stampCond = (ring: Uint8Array) => { try { return readMimirRingStamp(ring).cond; } catch { return 0; } };
 /** The rows a Degraded snapshot marks (`marked` bit i: row i), each named with its own ring conditions in words, else the snapshot's. */
 export const conditionedRowWords = (rows: readonly Readonly<{ ring: Uint8Array }>[], marked: number, conditions: number, name: (i: number) => string) =>
   rows.flatMap((row, i) => marked >> i & 1 ? [`${name(i)}: ${conditionWords(stampCond(row.ring) || conditions)}`] : []);

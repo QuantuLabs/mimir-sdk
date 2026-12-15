@@ -20,7 +20,7 @@ import { SolCreationContext } from '../../src/create/creation-context.js';
 import { USDC_QUOTE_MINT } from '../../src/create/helpers.js';
 import { MEDIA_MEMO_PROGRAM } from '../../src/create/helpers.js';
 import { ADMIN_CONFIG_OFFSETS } from '../../src/constants.js';
-import { firstPriceComposite, firstPriceFeed, freshFirstPrice, slotSamples } from './first-price-sim.js';
+import { firstPriceComposite, firstPriceFeed, freshFirstPrice, MAINNET_RING, ringWith, slotSamples } from './first-price-sim.js';
 
 const seen = { classic: [] as { recipes?: unknown; temporalMode?: unknown }[], composite: undefined as ((data: Uint8Array) => unknown) | undefined, rows: undefined as number | undefined };
 let next = 1;
@@ -921,6 +921,38 @@ it('a USDC mixed index with a SOL-quoted component judges the SOL/USDC converter
   const wide = firstPriceFeed(solFeed);
   new DataView(wide.buffer).setUint16(V1.V1Layout.OFFSET_CONFIDENCE_BPS, d.policy.maxComponentConfidenceBps + 1, true);
   for (const b of [firstPriceFeed(solFeed, 0n, 1), wide]) { answer(b); expect(await verdict()).toEqual([true, [solFeed]]); }
+});
+
+it('an index first price the program would not publish names each conditioned row, each row over the index limits and its SOL conversion, once each, by address and in words', async () => {
+  const store = new Map<Address, Acc>();
+  const solId = await V1.deriveMimirV1ClassicFeedId(SOL, USDC_QUOTE_MINT, 0), solFeed = await classicAt(store, 'reference_usdc_cpmm_m0', solId, SOL);
+  const usdc = await classicAt(store, 'reference_usdc_cpmm_m0', addr(85)), quoted = await classicAt(store, 'sol_quoted_cpmm_m0', addr(86)), L = V1.V1Layout;
+  const conv = L.CLASSIC_ROWS + L.SOURCE_ROW_LEN + L.CONVERTER_FIXED_LEN + L.ROW_DESCRIPTOR, own = store.get(quoted)!.data;
+  own[conv + L.D_MODE] = 2; own[conv + L.D_ADAPTER_TYPE] = 1; own[conv + L.D_ADAPTER_VERSION] = 0;
+  const rpc = await chain(store);
+  await asTreasury(store);
+  const d = await draftV1Composite(deps(rpc), { authority: payer, ticker: 'PAIR', quoteMint: USDC_QUOTE_MINT, displayName: '', policy: compositePolicy,
+    components: [addr(85), addr(86)].map((feedId) => ({ feedId, quantityX64: 1n << 64n })) } as never);
+  expect(d.mode7).toBe(false);
+  const simulate = await d.gate(), X = await import('../../src/v1/layout/composite.js');
+  /** The index after its first refresh: degraded, its rows `rows` (bit 7: its SOL conversion) marked, a pool paused; row 0 at `confidenceBps`. */
+  const after = (rows: number, confidenceBps?: number) => {
+    const b = firstPriceComposite(d.composite);
+    b[X.CSP_STATUS] = 1; new DataView(b.buffer).setUint16(X.CSP_CONDITIONS, 1, true); b[X.CSP_CONDITIONED_ROWS] = rows;
+    if (confidenceBps) b.set(ringWith(MAINNET_RING, { confidenceBps }), V1.decodeV1CompositeFeed(b).rows[0]!.ring.byteOffset);
+    return b;
+  };
+  // The program holds each row to the index account's own limits.
+  const refused: unknown[] = [], limit = V1.decodeV1CompositeFeed(after(0)).config.maxComponentConfidenceBps;
+  for (const [rows, confidenceBps] of [[1], [128], [129], [3, limit + 1]] as const) {
+    rpc.simulateTransaction = simulating(d.composite, () => after(rows, confidenceBps), []) as never;
+    refused.push(await simulate().then(() => 'priced', (e: Error & { components?: string[] }) => [e.message, e.components]));
+  }
+  // The fixtures' tickers: BONK for the USDC component and for the SOL feed, WIF for the SOL-quoted one.
+  const tail = '. Choose other components. Nothing was sent.';
+  expect(refused).toEqual([[`BONK: pool paused${tail}`, [usdc]], [`BONK (SOL conversion): pool paused${tail}`, [solFeed]],
+    [`BONK: pool paused; BONK (SOL conversion): pool paused${tail}`, [usdc, solFeed]],
+    [`BONK: pool confidence ${(limit + 1) / 100}% · limit ${limit / 100}%; WIF: pool paused${tail}`, [usdc, quoted]]]);
 });
 
 /** The simulation of `target` answers `state()`; every other one goes to `freshFirstPrice`. Each simulated account lands in `targets`. */

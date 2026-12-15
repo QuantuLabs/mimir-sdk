@@ -555,7 +555,7 @@ function firstPriceFailure(ticker: string, children: boolean, tx: MimirBetaUnsig
  * The first price of a created, unpriced feed (classic or composite), tight compute-unit limit from its simulation. Each step is one transaction:
  * with `group`, child group `at` of `of` planned child-price steps (`at === of`: the index itself); a different group count is PLAN_STALE.
  */
-async function firstPriceStep(c: { rpc: Rpc; rpcUrl: string }, plan: { feed: string; ticker: string; args: { payer: string } }, index: number,
+async function firstPriceStep(c: { rpc: Rpc; rpcUrl: string }, plan: { feed: string; ticker: string; args: { payer: string }; components?: CompositePlan['components'] }, index: number,
   group: { at: number; of: number } = { at: 0, of: 0 }): Promise<StepToSign> {
   const kind = group.at < group.of ? 'child-price' as const : 'first-price' as const;
   const full = await refreshInstructions(plan.feed, { rpc: c.rpcUrl, payer: plan.args.payer });
@@ -586,10 +586,10 @@ async function firstPriceStep(c: { rpc: Rpc; rpcUrl: string }, plan: { feed: str
       } catch { /* Missing or malformed evidence never authorizes a first price. */ }
     }
     if (price?.status === 'fresh') continue;
-    const why = data ? noPriceWords(data, address as Address) : null;
+    const why = data ? noPriceWords(data, address as Address, plan.components) : null;
     throw new MimirError('UNPRICEABLE', `${plan.ticker} exists without a price yet: ${kind === 'child-price' ? `its component ${price?.ticker || address}` : 'its first price'} would not publish now${why?.words ? ` (${why.words})` : ''
     }. Call again with after: error.signatures to give it its first price; nothing is bought or created again.`, 'later',
-      { cause: why?.detail ?? `price ${price?.status ?? 'unverified'}`, ...(kind === 'child-price' ? { components: [address] } : {}) });
+      { cause: why?.detail ?? `price ${price?.status ?? 'unverified'}`, ...(kind === 'child-price' ? { components: [address] } : why?.components ? { components: why.components } : {}) });
   }
   const fee = await exactFee(c.rpc, t, BigInt(sim.context.slot));
   return { kind, index, transaction: t, review: { debitLamports: fee + maxRefreshFeeLamports, networkFeeLamports: fee, maxRefreshFeeLamports,

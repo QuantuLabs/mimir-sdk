@@ -30,7 +30,7 @@ import { MimirError, retryOfProgramCode } from '../easy/error.js';
 import { SolCreationContext, type MimirBetaFundingCosts } from './creation-context.js';
 import { decodeMimirBrowserSourceRingV1 as decodeSourceObservationRingV1Header } from '../internal/nativeMonoRefreshCore.js';
 import { CREATE_COMPUTE_UNIT_LIMIT, classicLiveGap, liveGapRefusal, mediaMemoInstruction, medianX64, readPoolPrices, RENT_SYSVAR, rentExemptLamports,
-  resolveV1Owner, toleranceLine, toleranceOf, venueLabel, rowLabel, conditionWords, conditionedRowWords, shortAddress } from './helpers.js';
+  resolveV1Owner, toleranceLine, toleranceOf, venueLabel, rowLabel, conditionWords, conditionedRowWords, shortAddress, stampCond } from './helpers.js';
 import { decodeMimirBetaTicker } from '../beta/abi.js';
 import { MIMIR_PARAM_BOUNDS } from '../beta/params.js';
 import { MIMIR_BETA_SYSTEM_PROGRAM_ID } from '../beta/deployment.js';
@@ -662,18 +662,50 @@ const classicNoPrice = (f: ReturnType<typeof decodeV1ClassicFeed>, name: (row: C
   return { rows: conditionedRowWords(f.rows, marked, conditions, (i) => name(f.rows[i]!)), conditions,
     detail: `status ${p[V1Layout.OFFSET_STATUS]}, conditions ${conditions}, conditioned rows ${marked}` };
 };
-const compositeNoPrice = (c: ReturnType<typeof decodeV1CompositeFeed>, name: (i: number) => string) => {
-  const s = c.snapshot;
-  return { rows: conditionedRowWords(c.rows, s.conditionedRows, s.conditions, name), conditions: s.conditions,
+type Named = Readonly<{ who: string; address?: Address }>;
+/**
+ * Why an index holds no fresh price, once each: each row it marks (its pool's conditions, its confidence or spread above the index's
+ * limits, else the snapshot's conditions) and its SOL conversion (bit 7: its conditions, confidence or dispersion), with their addresses.
+ * `converter`: the SOL feed the index converts through, by default the one its account names.
+ */
+const compositeNoPrice = (c: ReturnType<typeof decodeV1CompositeFeed>, row: (i: number) => Named, converter: Named | null = c.converter && (() => {
+  const address = getAddressDecoder().decode(c.converter.snapshot.subarray(V1Layout.PREFIX_SELF_ADDRESS, V1Layout.PREFIX_SELF_ADDRESS + 32));
+  return { who: decodeV1Ticker(c.converter.definition.ticker) ?? address, address };
+})()) => {
+  const s = c.snapshot, k = c.config, rows: string[] = [], components: Address[] = [];
+  const mark = ({ who, address }: Named, cond: number, [confidence, spread]: readonly [string, string], confidenceBps = 0, spreadBps = 0) => {
+    const why = [...cond ? [conditionWords(cond)] : [],
+      ...confidenceBps > k.maxComponentConfidenceBps ? [`${confidence} ${pct(confidenceBps)} · limit ${pct(k.maxComponentConfidenceBps)}`] : [],
+      ...spreadBps > k.maxComponentDispersionBps ? [`${spread} ${pct(spreadBps)} · limit ${pct(k.maxComponentDispersionBps)}`] : []];
+    rows.push(...(why.length ? why : [conditionWords(s.conditions)]).map((w) => `${who}: ${w}`));
+    if (address && !components.includes(address)) components.push(address);
+  };
+  c.rows.forEach((r, i) => {
+    if (s.conditionedRows >> i & 1) mark(row(i), stampCond(r.ring), ['pool confidence', 'pool spread'], ringOf(r.ring)?.lastConfidenceBps, ringOf(r.ring)?.lastSpreadBps);
+  });
+  const snapshot = c.converter?.snapshot;
+  if (s.conditionedRows & 0x80 && converter) mark({ ...converter, who: `${converter.who} (SOL conversion)` }, c.converter?.rows.reduce((m, r) => m | stampCond(r.ring), 0) ?? 0,
+    ['confidence', 'dispersion'], snapshot && u16(snapshot, V1Layout.OFFSET_CONFIDENCE_BPS), snapshot && u16(snapshot, V1Layout.OFFSET_DISPERSION_BPS));
+  return { rows, components, conditions: s.conditions,
     detail: `status ${s.status}, price state ${s.priceState}, conditions ${s.conditions}, conditioned rows ${s.conditionedRows}` };
 };
-/** Why a simulated feed or index account holds no fresh price: its conditioned rows (venue and pool, or component) in words; `detail` holds the numbers. */
-export function noPriceWords(data: Uint8Array, address: Address): Readonly<{ words: string; detail: string }> | null {
-  let why;
+/**
+ * Why a simulated feed or index account holds no fresh price: its conditioned rows (venue and pool, or component) in words; `detail` holds the
+ * numbers. An index names its `components` (by feed id) and SOL conversion, with their addresses in `components`.
+ */
+export function noPriceWords(data: Uint8Array, address: Address, components: readonly Readonly<{ feed: string; feedId: string; ticker: string }>[] = []):
+  Readonly<{ words: string; detail: string; components?: Address[] }> | null {
+  let why: Readonly<{ rows: string[]; conditions: number; detail: string; components?: Address[] }>;
   try { why = classicNoPrice(decodeV1ClassicFeed(data, address)); } catch {
-    try { why = compositeNoPrice(decodeV1CompositeFeed(data, address), (i) => `component ${i + 1}`); } catch { return null; }
+    try {
+      const c = decodeV1CompositeFeed(data, address);
+      why = compositeNoPrice(c, (i) => {
+        const k = components.find((x) => x.feedId === getAddressDecoder().decode(c.config.components[i]!.feedId));
+        return k ? { who: k.ticker, address: k.feed as Address } : { who: `component ${i + 1}` };
+      });
+    } catch { return null; }
   }
-  return { words: why.rows.join('; ') || conditionWords(why.conditions), detail: why.detail };
+  return { words: why.rows.join('; ') || conditionWords(why.conditions), detail: why.detail, ...why.components?.length ? { components: why.components } : {} };
 }
 
 /** A mode-7 child's tag 89 as `prepareMimirV1ClassicRefresh` publishes it (no reuse), from its decoded account and live vectors. */
@@ -807,16 +839,10 @@ async function compositeFirstPriceGate(deps: V1CreationDependencies, args: Prepa
     }
     const after = decodeV1CompositeFeed(bytes, a.composite), s = after.snapshot;
     if (s.status === 0 && s.priceState === 0 && s.conditions === 0 && s.conditionedRows === 0 && s.priceMantissa > 0n) return { instruction: refresh, rows: vectors.length };
-    const who = (i: number) => a.feeds[i] ? decodeV1Ticker(a.feeds[i]!.definition.ticker) ?? `Component ${i + 1}` : `Component ${i + 1}`;
-    const over = after.rows.map((row, i) => {
-      const ring = ringOf(row.ring);
-      return !ring ? [] : [...(ring.lastConfidenceBps > a.policy.maxComponentConfidenceBps ? [`${who(i)}: pool confidence ${pct(ring.lastConfidenceBps)} · limit ${pct(a.policy.maxComponentConfidenceBps)}`] : []),
-        ...(ring.lastSpreadBps > a.policy.maxComponentDispersionBps ? [`${who(i)}: pool spread ${pct(ring.lastSpreadBps)} · limit ${pct(a.policy.maxComponentDispersionBps)}`] : [])];
-    }), named = over.flat();
-    const why = compositeNoPrice(after, who);
-    const components = a.feeds.flatMap((f, i) => (named.length ? over[i]?.length : s.conditionedRows >> i & 1) ? [f.selfAddress] : []);
-    throw new UnpriceableFeedError(`${named.length ? named.join('; ') : why.rows.join('; ') || `${args.ticker}: its first price would not be fresh${why.conditions ? ` (${conditionWords(why.conditions)})` : ''}`
-    }. Choose other components. Nothing was sent.`, { cause: why.detail, components });
+    const why = compositeNoPrice(after, (i) => a.feeds[i] ? { who: decodeV1Ticker(a.feeds[i]!.definition.ticker) ?? `Component ${i + 1}`, address: a.feeds[i]!.selfAddress }
+      : { who: `Component ${i + 1}` }, a.converter && { who: decodeV1Ticker(a.converter.definition.ticker) ?? a.converter.selfAddress, address: a.converter.selfAddress });
+    throw new UnpriceableFeedError(`${why.rows.join('; ') || `${args.ticker}: its first price would not be fresh${why.conditions ? ` (${conditionWords(why.conditions)})` : ''}`
+    }. Choose other components. Nothing was sent.`, { cause: why.detail, components: why.components });
   }, { refresh, parts });
 }
 
