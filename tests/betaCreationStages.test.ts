@@ -46,7 +46,7 @@ import { MimirBetaCollateralRequiredError, MimirBetaConverterIneligibleError, Mi
 import { MimirClassicNativeNotReadyError, rankMimirBetaConverterEligibility, type MimirBetaConverterEligibility } from "../src/beta/live.js";
 import { decodeMimirCompositeConfig } from "../src/beta/codecs.js";
 import type { MimirBetaEligiblePool } from "../src/beta/discovery.js";
-import { assertMimirClassicBoundedMajorityPossible, assertMimirV1MixedMajorityPossible } from "../src/beta/classicExecution.js";
+import { assertMimirClassicBoundedMajorityPossible, assertMimirV1MixedMajorityPossible, mimirV1SplitRefusal, type MimirV1SplitRow } from "../src/beta/classicExecution.js";
 import { createMimir8004IdentityAdapter } from "../src/beta/identity8004.js";
 import { observeMimirBetaConfirmedReceiptChain, observeMimirBetaReceiptChain, observeMimirBetaReceipt, verifyMimirBetaFinalizedReceiptEvidence } from "../src/beta/reconciliation.js";
 import { decodeMimirBetaFinalizedTransactionResponse } from "../src/beta/rpc.js";
@@ -3909,6 +3909,43 @@ console.log("beta creation-stage tests passed");
   assertMimirV1MixedMajorityPossible(m(5, 5), [3, 2], 2);
   assertMimirV1MixedMajorityPossible(m(5, 2, 0), [3, 1, 0], 3);
   assertMimirV1MixedMajorityPossible(m(0, 0), [0, 1], 2);
+}
+
+// Split creation: the program's cross-row rule over rows each priced alone (engine.rs spot and mixed paths, sampled.rs select_cohort/project_cohort).
+{
+  const at = (p: number) => BigInt(Math.round(p * 1e6)) * (1n << 64n) / 1_000_000n;
+  const row = (group: number, price: number, o: Partial<MimirV1SplitRow> = {}): MimirV1SplitRow => ({ weightBps: 5_000, group, kind: 0, priceX64: at(price),
+    lowerX64: 0n, upperX64: 0n, confidenceBps: 10, lossFloor: 5n, capitalFloor: 5n, pointOnly: false, support: null, ...o });
+  const band = (price: number, bps: number) => ({ lowerX64: at(price * (1 - bps / 10_000)), upperX64: at(price * (1 + bps / 10_000)) });
+  const third = (i: number) => i === 0 ? 3_334 : 3_333;
+  // Spot, two groups at 5,000 bps each: the median is their midpoint; 0.025 / 1.025 = 243 bps.
+  assert.deepEqual(mimirV1SplitRefusal([row(1, 1), row(2, 1.05)], 200, 500), { rule: "dispersion", row: 0, valueBps: 243, limitBps: 200 });
+  assert.equal(mimirV1SplitRefusal([row(1, 1), row(2, 1.02)], 200, 500), null);
+  // Spot, one group: one row is kept (the lower economic-loss floor), so 50% apart still publishes.
+  assert.equal(mimirV1SplitRefusal([row(1, 1), row(1, 1.5, { lossFloor: 1n })], 200, 500), null);
+  // Mixed: every row counts, the one collapsed out of its group too (a dropped row leaves fewer than n). Group 0 keeps its bounded row
+  // (loss floor 1), normalized to 5,001 bps against 4,999: the median is 1.05 and the spot row at 1 is 476 bps from it.
+  const bounded = (group: number, price: number, o: Partial<MimirV1SplitRow> = {}) =>
+    row(group, price, { kind: 1, weightBps: third(group), ...band(price, 50), support: [1_000, 1_400], ...o });
+  assert.deepEqual(mimirV1SplitRefusal([row(0, 1, { weightBps: 3_334, lossFloor: 9n }), bounded(1, 1), bounded(0, 1.05, { lossFloor: 1n })], 200, 500),
+    { rule: "dispersion", row: 0, valueBps: 476, limitBps: 200 });
+  assert.equal(mimirV1SplitRefusal([row(0, 1, { weightBps: 3_334 }), bounded(1, 1.001), bounded(2, 0.999)], 200, 500), null);
+  // The non-spot rows' weight must pass 5,000 bps: a point row and a spot row in two groups hold exactly 5,000.
+  assert.deepEqual(mimirV1SplitRefusal([row(1, 1, { kind: 10, pointOnly: true }), row(2, 1)], 200, 500), { rule: "weight", valueBps: 5_000 });
+  // Bounded windows must overlap 120 s; a point row lifts it.
+  assert.deepEqual(mimirV1SplitRefusal([row(0, 1, { weightBps: 3_334 }), bounded(1, 1, { support: [1_000, 1_300] }), bounded(2, 1, { support: [1_250, 1_600] })], 200, 500),
+    { rule: "support", seconds: 50 });
+  // Bound medians: spot rows count as [0, +inf]; 6% bounds give a confidence of ceil(600 bps + rounding) over a 500 bps limit.
+  assert.deepEqual(mimirV1SplitRefusal([row(0, 1, { weightBps: 3_334 }), bounded(1, 1, band(1, 600)), bounded(2, 1, band(1, 600))], 200, 500),
+    { rule: "confidence", valueBps: 601, limitBps: 500 });
+  assert.deepEqual(mimirV1SplitRefusal([row(0, 1, { weightBps: 3_334 }), bounded(1, 1, { lowerX64: at(1.01), upperX64: at(1.02) }), bounded(2, 1, { lowerX64: at(1.01), upperX64: at(1.02) })], 200, 500),
+    { rule: "bounds" });
+  // Point set: the band of the point medians, 0.012 / 1.006 = 120 bps, is over min(100, confidence, dispersion).
+  const point = (group: number, price: number) => row(group, price, { kind: 10, pointOnly: true, weightBps: third(group), lowerX64: at(price), upperX64: at(price) + 1n, confidenceBps: 1 });
+  assert.deepEqual(mimirV1SplitRefusal([row(0, 1.006, { weightBps: 3_334 }), point(1, 1), point(2, 1.012)], 200, 500), { rule: "confidence", valueBps: 120, limitBps: 100 });
+  assert.equal(mimirV1SplitRefusal([row(0, 1.002, { weightBps: 3_334 }), point(1, 1), point(2, 1.004)], 200, 500), null);
+  // A sampled row's clip to the common window is not derived: past the window check, no refusal.
+  assert.equal(mimirV1SplitRefusal([row(0, 1, { weightBps: 3_334 }), bounded(1, 1, { kind: 9, ...band(1, 900) }), bounded(2, 1, { kind: 9, ...band(1, 900) })], 200, 500), null);
 }
 
 // A fresh composite whose canonical root already exists refuses typed with the existing address and ticker, before simulation.

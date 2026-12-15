@@ -12,6 +12,7 @@ import { authenticateMimirBetaReviewedStep, createDraftHash, type MimirBetaProve
 import { canonicalizeMimirBetaCompositeComponents } from '../beta/abi.js';
 import { compileMimirBetaTransactionV1, MIMIR_BETA_TRANSACTION_V1_MAX_ACCOUNTS, MIMIR_BETA_TRANSACTION_V1_MAX_BYTES } from '../beta/transactionV1.js';
 import { measureMimirV1Transaction, MimirV1CreationTooLargeError } from '../v1/tx.js';
+import { mimirV1SplitRefusal, type MimirV1SplitRow } from '../beta/classicExecution.js';
 import { decodeMimirBetaAdminContext, decodeMimirBetaRegistryContext, decodeMimirBetaSplTokenAccount } from '../beta/context.js';
 import { FinalizedRpcReader, type MimirBetaReconciliationRpc } from '../beta/rpc.js';
 import { betaError, MimirBetaCollateralRequiredError, MimirBetaError, MimirBetaSimulationError, mimirBetaSimulationFailure, MimirBetaExpiryFinalizingError } from '../beta/errors.js';
@@ -389,11 +390,26 @@ export async function draftV1Classic(deps: V1CreationDependencies, args: Prepare
   return { v1, core, specs, draft, coherence, contextSlot: coherence?.slot, gate, priced };
 }
 
+type V1Creation = Omit<Awaited<ReturnType<typeof prepareMimirV1ClassicCreation>>, 'row'>;
+
 /** The minimal first tag89 (no optional DLMM neighbours) must compile, and CREATE + that first refresh, simulated in one unsigned transaction, must publish a Fresh price. */
 async function assertV1ClassicRefreshFits(deps: V1CreationDependencies, args: PrepareSimpleFeedArgs,
   v1: Awaited<ReturnType<typeof prepareMimirV1ClassicCreation>>, solFeed: Address | undefined, coherence?: FundingFrame, reads?: V1ClassicRefreshReads) {
+  const { instruction, rows } = await firstRefresh(deps, args.authority, v1, args.pools, solFeed, coherence, reads);
+  await compileMimirBetaTransactionV1({ feePayer: args.authority, recentBlockhash: NO_IDENTITY, lastValidBlockHeight: 0n,
+    instructions: [mimirComputeUnitLimitInstruction(mimirV1RefreshComputeUnitLimit(rows)), instruction] });
+  const interval = args.recipes?.some((recipe) => isMimirClassicIntervalRecipe(recipe)) ?? false;
+  return Object.assign(async (): Promise<FirstPrice | void> => {
+    await assertFirstPriceFresh(deps, args, v1, instruction, rows, () => assertSplitFirstPriceFresh(deps, args, v1, solFeed, coherence, reads));
+    if (!interval) return { instruction, rows };
+  }, { refresh: instruction });
+}
+
+/** The first tag89 of `v1` (no optional DLMM neighbours), from its definition and live vectors, and its row count (converter rows included). */
+async function firstRefresh(deps: V1CreationDependencies, authority: Address, v1: V1Creation, pools: PrepareSimpleFeedArgs['pools'],
+  solFeed: Address | undefined, coherence?: FundingFrame, reads?: V1ClassicRefreshReads) {
   if (!deps.rowVectors) throw new Error('Price refresh is not available');
-  const decoded = projectedClassic({ v1 } as Awaited<ReturnType<typeof draftV1Classic>>, args.authority, 0n);
+  const decoded = projectedClassic({ v1 } as Awaited<ReturnType<typeof draftV1Classic>>, authority, 0n);
   // The creation builder already authenticated this account through the same planning frame.
   const retainedSol = solFeed ? coherence?.context.account(solFeed) : undefined;
   const solAccount = retainedSol === undefined && solFeed
@@ -401,7 +417,7 @@ async function assertV1ClassicRefreshFits(deps: V1CreationDependencies, args: Pr
   if (solFeed && !solAccount) throw new Error('Price refresh is not available');
   const sol = solFeed && solAccount ? decodeV1ClassicFeed(solAccount.data, solFeed) : null;
   const rows = [...decoded.rows, ...(sol?.rows ?? [])];
-  const memberships = [...decoded.memberships.map((m, i) => ({ ...m, bindingVariant: args.pools[i]?.creation.bindingVariant === 'routeable' ? 1 : 0 })),
+  const memberships = [...decoded.memberships.map((m, i) => ({ ...m, bindingVariant: pools[i]?.creation.bindingVariant === 'routeable' ? 1 : 0 })),
     ...(sol?.memberships ?? [])];
   // A newer planning slot must authenticate new vectors, even within the same user action.
   reads = coherence ? reads : undefined;
@@ -420,33 +436,28 @@ async function assertV1ClassicRefreshFits(deps: V1CreationDependencies, args: Pr
     request: { feedId: decoded.feedId, declaredMaxSnapshotAge: v1.policy.maxSnapshotAgeSlots, previousSnapshotRevision: 0n, nextSnapshotRevision: 1n, componentCount: v1.n,
       sourceSetRevision: 1n, planHash: v1.planHash, converterSourceCount: sol?.rows.length ?? 0, feedConfigRevision: 1n, ringNewestSlots: rows.map(() => 0n),
       maxRefreshFeeLamports: BigInt(v1.classicRefreshFeeLamports), maxReuseAgeSlots: 0 },
-    ...(v1.classicRefreshFeeLamports > 0 ? { feePayer: args.authority } : {}) });
-  await compileMimirBetaTransactionV1({ feePayer: args.authority, recentBlockhash: NO_IDENTITY, lastValidBlockHeight: 0n,
-    instructions: [mimirComputeUnitLimitInstruction(mimirV1RefreshComputeUnitLimit(rows.length)), instruction] });
-  const interval = args.recipes?.some((recipe) => isMimirClassicIntervalRecipe(recipe)) ?? false;
-  return Object.assign(async (): Promise<FirstPrice | void> => {
-    await assertFirstPriceFresh(deps, args, v1, instruction, rows.length);
-    if (!interval) return { instruction, rows: rows.length };
-  }, { refresh: instruction });
+    ...(v1.classicRefreshFeeLamports > 0 ? { feePayer: authority } : {}) });
+  return { instruction, rows: rows.length };
 }
 
 type SimulationRpc = { simulateTransaction(wire: string, config: object): { send(): Promise<{ value: { err: unknown; logs?: unknown; accounts?: readonly ({ data: readonly string[] } | null)[] | null } }> } };
 
 /**
  * CREATE + its first refresh in one unsigned simulation (one RPC call); returns the post-state of `target`. A CREATE failure (e.g.
- * collateral not bought yet) and a pair too large or out of compute for one transaction give no verdict here: the review simulation still runs.
+ * collateral not bought yet) gives no verdict (null); a pair too large or out of compute for one transaction gives `'split'`.
  */
 async function simulateFirstPrice(deps: V1CreationDependencies, ticker: string, authority: Address, core: readonly MimirBetaInstruction[],
-  refresh: MimirBetaInstruction, rowCount: number, target: Address): Promise<Uint8Array | null> {
+  refresh: MimirBetaInstruction, rowCount: number, target: Address): Promise<Uint8Array | 'split' | null> {
   const instructions = [mimirComputeUnitLimitInstruction(Math.min(1_400_000, CREATE_COMPUTE_UNIT_LIMIT + mimirV1RefreshComputeUnitLimit(rowCount))), ...core, refresh];
   const tx = await compileMimirBetaTransactionV1({ feePayer: authority, recentBlockhash: NO_IDENTITY, lastValidBlockHeight: 0n, instructions })
     .catch((error: unknown) => { if (error instanceof MimirBetaError && error.code === 'TRANSACTION_TOO_LARGE') return null; throw error; });
-  if (!tx) return null;
+  if (!tx) return 'split';
   const { value } = await (deps.rpc as unknown as SimulationRpc).simulateTransaction(btoa(String.fromCharCode(...tx.serializedTransaction)), { commitment: 'confirmed',
     encoding: 'base64', sigVerify: false, replaceRecentBlockhash: true, accounts: { encoding: 'base64', addresses: [target] } }).send();
   const failed = (value.err as { InstructionError?: readonly [number, unknown] } | null)?.InstructionError;
-  if (value.err && (failed?.[0] !== tx.instructions.length - 1 || failed[1] === 'ComputationalBudgetExceeded'
-    || (Array.isArray(value.logs) && value.logs.some((log) => /exceeded CUs meter|Computational budget exceeded/.test(String(log)))))) return null;
+  if (value.err && (failed?.[1] === 'ComputationalBudgetExceeded'
+    || (Array.isArray(value.logs) && value.logs.some((log) => /exceeded CUs meter|Computational budget exceeded/.test(String(log)))))) return 'split';
+  if (value.err && failed?.[0] !== tx.instructions.length - 1) return null;
   if (value.err) {
     const why = mimirBetaSimulationFailure(value.err, value.logs, programOf(deps), tx.instructions);
     throw new UnpriceableFeedError(`${ticker}: its first price fails (${why.rejection ?? why.customCode ?? why.errorKind}). Choose other pools. Nothing was sent.`);
@@ -457,27 +468,71 @@ async function simulateFirstPrice(deps: V1CreationDependencies, ticker: string, 
 }
 
 /** C5: the Classic's first price must be Fresh (status 0, a snapshot slot and a non-zero mantissa); otherwise each row and limit is named. */
-async function assertFirstPriceFresh(deps: V1CreationDependencies, args: PrepareSimpleFeedArgs, v1: Awaited<ReturnType<typeof prepareMimirV1ClassicCreation>>,
-  refresh: MimirBetaInstruction, rowCount: number) {
+async function assertFirstPriceFresh(deps: V1CreationDependencies, args: PrepareSimpleFeedArgs, v1: V1Creation,
+  refresh: MimirBetaInstruction, rowCount: number, split: () => Promise<void>) {
   const bytes = await simulateFirstPrice(deps, args.ticker, args.authority, v1.plan.instructions, refresh, rowCount, v1.feed);
-  if (!bytes) return;
-  const feed = decodeV1ClassicFeed(bytes, v1.feed);
-  const p = feed.prefix, view = new DataView(p.buffer, p.byteOffset, p.byteLength);
-  if (p[104] === 0 && view.getBigUint64(116, true) > 0n && view.getBigUint64(188, true) > 0n) return;
-  const named = feed.rows.flatMap((row, i) => {
-    const ring = ringOf(row.ring), pool = args.pools[i];
-    const where = `${args.ticker} · ${pool ? venueLabel(pool.family) : `source ${i + 1}`} pool`;
-    return ring && ring.lastConfidenceBps > v1.policy.maxConfidenceBps ? [`${where}: confidence ${pct(ring.lastConfidenceBps)} · limit ${pct(v1.policy.maxConfidenceBps)}`] : [];
+  if (bytes === 'split') return split();
+  const no = bytes && notFresh(decodeV1ClassicFeed(bytes, v1.feed), args.ticker, v1.policy, (row) => `${args.ticker} · ${rowLabel(row)}`);
+  if (no) throw new UnpriceableFeedError(`${no.words}. Choose other pools. Nothing was sent.`, { cause: no.detail });
+}
+
+/** Why a simulated Classic first price is not Fresh, in words: each row over its confidence limit, the dispersion, else each conditioned row; null when Fresh. */
+function notFresh(feed: ReturnType<typeof decodeV1ClassicFeed>, ticker: string, policy: V1Creation['policy'], name: (row: ClassicRow) => string) {
+  const p = feed.prefix;
+  if (p[V1Layout.OFFSET_STATUS] === 0 && u64(p, V1Layout.OFFSET_SNAPSHOT_SLOT) > 0n && u64(p, V1Layout.OFFSET_PRICE_MANTISSA) > 0n) return null;
+  const named = feed.rows.flatMap((row) => {
+    const ring = ringOf(row.ring);
+    return ring && ring.lastConfidenceBps > policy.maxConfidenceBps ? [`${name(row)}: confidence ${pct(ring.lastConfidenceBps)} · limit ${pct(policy.maxConfidenceBps)}`] : [];
   });
-  const dispersion = view.getUint16(250, true);
-  if (dispersion > v1.policy.maxDispersionBps) named.push(`${args.ticker}: pools ${pct(dispersion)} from their median · limit ${pct(v1.policy.maxDispersionBps)}`);
-  const why = classicNoPrice(feed, (row) => `${args.ticker} · ${rowLabel(row)}`);
-  throw new UnpriceableFeedError(`${named.length ? named.join('; ') : why.rows.join('; ') || `${args.ticker}: its first price would not be fresh${why.conditions ? ` (${conditionWords(why.conditions)})` : ''}`
-  }. Choose other pools. Nothing was sent.`, { cause: why.detail });
+  const dispersion = u16(p, V1Layout.OFFSET_DISPERSION_BPS);
+  if (dispersion > policy.maxDispersionBps) named.push(`${ticker}: pools ${pct(dispersion)} from their median · limit ${pct(policy.maxDispersionBps)}`);
+  const why = classicNoPrice(feed, name);
+  return { words: named.length ? named.join('; ') : why.rows.join('; ') || `${ticker}: its first price would not be fresh${why.conditions ? ` (${conditionWords(why.conditions)})` : ''}`,
+    detail: why.detail };
+}
+
+/**
+ * A split creation (CREATE and its first price too large or too costly for one transaction): each row alone, the CREATE of a one-row
+ * definition (same descriptor, recipe, floors and policy caps) + its first refresh, must price; then the program's cross-row rule
+ * (`mimirV1SplitRefusal`) over those prices. A quorum feed (`minSources` below n) and a CREATE that fails alone give no verdict.
+ */
+async function assertSplitFirstPriceFresh(deps: V1CreationDependencies, args: PrepareSimpleFeedArgs, v1: Awaited<ReturnType<typeof prepareMimirV1ClassicCreation>>,
+  solFeed: Address | undefined, coherence?: FundingFrame, reads?: V1ClassicRefreshReads) {
+  if ((v1.policy.minSources ?? v1.n) < v1.n) return;
+  const who = (i: number) => `${args.ticker} · ${venueLabel(args.pools[i]!.family)} pool ${shortAddress(args.pools[i]!.pool)}`;
+  const rows: MimirV1SplitRow[] = [], refused: { words: string; detail: string }[] = [];
+  for (const [i, pool] of args.pools.entries()) {
+    const one = await v1.row(i), refresh = await firstRefresh(deps, args.authority, one, [pool], solFeed, coherence, reads);
+    const bytes = await simulateFirstPrice(deps, who(i), args.authority, one.plan.instructions, refresh.instruction, refresh.rows, one.feed);
+    if (!(bytes instanceof Uint8Array)) return;
+    const feed = decodeV1ClassicFeed(bytes, one.feed), no = notFresh(feed, who(i), one.policy, () => who(i));
+    if (no) { refused.push(no); continue; }
+    const p = feed.prefix, ring = ringOf(feed.rows[0]!.ring), image = v1.definition.rows[i]!;
+    if (!ring) return;
+    const mode = image.descriptor[V1Layout.D_MODE]!, kind = [0, 1, 6].includes(mode) ? 0 : mode === 4 ? 9 : mode === 5 ? 10 : 1;
+    const price = u128(p, V1Layout.OFFSET_PRICE_X64);
+    rows.push({ weightBps: u16(image.sourceImage, V1Layout.SRC_OFFSET_MAX_SOURCE_WEIGHT_BPS), group: u16(image.sourceImage, V1Layout.SRC_OFFSET_ROUTE_CORRELATION_GROUP),
+      kind, priceX64: price, lowerX64: u128(p, V1Layout.OFFSET_PRICE_LOWER_X64), upperX64: u128(p, V1Layout.OFFSET_PRICE_UPPER_X64),
+      confidenceBps: kind === 10 ? Number((10_000n + price - 1n) / price) : ring.completedMaxConfidenceBps,
+      lossFloor: ring.completedMinEconLossFloorNative, capitalFloor: ring.completedMinCapitalRequiredFloorNative, pointOnly: ring.pointOnly === true,
+      support: kind === 0 || kind === 10 ? null : [u32(p, V1Layout.OFFSET_LB_PUBLICATION_SLOT), u32(p, V1Layout.OFFSET_LB_PUBLICATION_SLOT + 4)] });
+  }
+  if (refused.length) {
+    throw new UnpriceableFeedError(`${refused.map((r) => r.words).join('; ')}. Choose other pools. Nothing was sent.`, { cause: refused.map((r) => r.detail).join('; ') });
+  }
+  const no = mimirV1SplitRefusal(rows, v1.policy.maxDispersionBps, v1.policy.maxConfidenceBps);
+  if (!no) return;
+  throw new UnpriceableFeedError(`${no.rule === 'dispersion' ? `${who(no.row)}: ${pct(no.valueBps)} from the pools' median · limit ${pct(no.limitBps)}`
+    : no.rule === 'weight' ? `${args.ticker}: its bounded, sampled or current-point pools hold ${pct(no.valueBps)} of its weight; Mimir publishes a mixed feed only above 50%`
+    : no.rule === 'support' ? `${args.ticker}: its pools' price windows overlap ${no.seconds}s; Mimir needs 120s (retry in a few minutes)`
+    : no.rule === 'bounds' ? `${args.ticker}: its pools' price bounds do not contain their median`
+    : `${args.ticker}: its pools' bounds give a confidence of ${pct(no.valueBps)} · limit ${pct(no.limitBps)}`}. Choose other pools. Nothing was sent.`, { cause: JSON.stringify(no) });
 }
 
 const u16 = (b: Uint8Array, at: number) => new DataView(b.buffer, b.byteOffset, b.byteLength).getUint16(at, true);
 const u64 = (b: Uint8Array, at: number) => new DataView(b.buffer, b.byteOffset, b.byteLength).getBigUint64(at, true);
+const u32 = (b: Uint8Array, at: number) => new DataView(b.buffer, b.byteOffset, b.byteLength).getUint32(at, true);
+const u128 = (b: Uint8Array, at: number) => u64(b, at) | u64(b, at + 8) << 64n;
 type ClassicRow = ReturnType<typeof decodeV1ClassicFeed>['rows'][number];
 const classicNoPrice = (f: ReturnType<typeof decodeV1ClassicFeed>, name: (row: ClassicRow) => string = rowLabel) => {
   const p = f.prefix, degraded = p[V1Layout.OFFSET_STATUS] === 1, conditions = degraded ? u16(p, V1Layout.OFFSET_LB_CONDITIONS) : 0, marked = degraded ? p[V1Layout.OFFSET_LB_SOURCES]! : 0;
@@ -520,7 +575,7 @@ async function assertChildPriced(deps: V1CreationDependencies, args: PrepareComp
   feeLamports: number, policy: Readonly<{ maxComponentConfidenceBps: number; maxComponentDispersionBps: number }>) {
   const who = decodeV1Ticker(f.definition.ticker) ?? f.selfAddress, rows = f.rows.length + (f.converter?.rows.length ?? 0);
   const bytes = await simulateFirstPrice(deps, who, args.authority, [], await childRefresh(deps, f, registry, feeLamports, args.authority), rows, f.selfAddress);
-  if (!bytes) return;
+  if (!(bytes instanceof Uint8Array)) return;
   const p = decodeV1ClassicFeed(bytes, f.selfAddress).prefix, view = new DataView(p.buffer, p.byteOffset, p.byteLength);
   const u128 = (at: number) => view.getBigUint64(at, true) | view.getBigUint64(at + 8, true) << 64n;
   if (p[V1Layout.OFFSET_STATUS] !== 0 || p[V1Layout.OFFSET_QUOTE_STATUS] !== 0 || view.getBigUint64(V1Layout.OFFSET_SNAPSHOT_SLOT, true) === 0n) {
@@ -570,7 +625,7 @@ async function compositeFirstPriceGate(deps: V1CreationDependencies, args: Prepa
     request: request(rows.length) });
   return Object.assign(async (): Promise<FirstPrice | void> => {
     const bytes = await simulateFirstPrice(deps, args.ticker, args.authority, a.core, refresh, vectors.length, a.composite);
-    if (!bytes) return;
+    if (!(bytes instanceof Uint8Array)) return;
     const after = decodeV1CompositeFeed(bytes, a.composite), s = after.snapshot;
     if (s.status === 0 && s.priceState === 0 && s.conditions === 0 && s.conditionedRows === 0 && s.priceMantissa > 0n) return { instruction: refresh, rows: vectors.length };
     const who = (i: number) => a.feeds[i] ? decodeV1Ticker(a.feeds[i]!.definition.ticker) ?? `Component ${i + 1}` : `Component ${i + 1}`;

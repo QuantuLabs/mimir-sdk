@@ -205,6 +205,82 @@ export function assertMimirV1MixedMajorityPossible(primary: readonly Pick<MimirF
   }
 }
 
+/** One row priced alone (its one-row CREATE + first refresh), with its weight and route correlation group in the full definition. */
+export interface MimirV1SplitRow {
+  readonly weightBps: number; readonly group: number;
+  /** 0 spot (modes 0, 1, 6), 9 sampled (mode 4), 10 current point (mode 5), 1 any other bounded mode. */
+  readonly kind: number;
+  /** The one-row snapshot's price and bounds; the ring's confidence, economic-loss and capital floors and point-only flag. */
+  readonly priceX64: bigint; readonly lowerX64: bigint; readonly upperX64: bigint; readonly confidenceBps: number;
+  readonly lossFloor: bigint; readonly capitalFloor: bigint; readonly pointOnly: boolean;
+  /** Bounded and sampled rows: the one-row snapshot's support window, unix seconds. */
+  readonly support: readonly [number, number] | null;
+}
+export type MimirV1SplitRefusal = Readonly<{ rule: "dispersion"; row: number; valueBps: number; limitBps: number } | { rule: "weight"; valueBps: number }
+  | { rule: "support"; seconds: number } | { rule: "bounds" } | { rule: "confidence"; valueBps: number; limitBps: number }>;
+
+/**
+ * The V1 program's cross-row rule for an all-required Classic (`min_sources = n`) whose rows each price alone (classic_refresh.rs
+ * `shape_all_required_primary`). One row per route correlation group, the lowest (economic-loss floor, capital floor, index), a sampled
+ * or point-only row first in a sampled or point set; weights to 10,000 bps by largest remainder (ties to the lower index); the weighted
+ * median is the first value past 5,000 bps, the midpoint at exactly 5,000. An all-spot set bounds its kept rows' dispersion by
+ * `maxDispersionBps` (engine.rs `shape_classic_source_snapshot`). Any other set keeps every row within it of that median (a dropped row
+ * leaves fewer than n), needs its non-spot kept rows above 5,000 bps and their windows overlapping 120 s unless a point row is present,
+ * and bound medians around the price within the confidence limit (engine.rs mixed path; sampled.rs `select_cohort`, `project_cohort`,
+ * `source6_projection`, band 100 bps). A sampled row's clip to the common window is not derived: past the window check, null.
+ * Null when the set publishes.
+ */
+export function mimirV1SplitRefusal(rows: readonly MimirV1SplitRow[], maxDispersionBps: number, maxConfidenceBps: number): MimirV1SplitRefusal | null {
+  const all = rows.map((_, i) => i), spot = rows.every((r) => r.kind === 0);
+  const source6 = rows.some((r) => r.kind === 9 || r.kind === 10), point = rows.some((r) => r.kind === 10);
+  const cost = (i: number) => source6 && (rows[i]!.kind === 9 || rows[i]!.pointOnly) ? [0n, 0n] : [rows[i]!.lossFloor, rows[i]!.capitalFloor];
+  const cheaper = (i: number, j: number) => {
+    const [a, b] = [cost(i), cost(j)];
+    return a[0]! < b[0]! || a[0] === b[0] && (a[1]! < b[1]! || a[1] === b[1] && i < j);
+  };
+  const pick = new Map<number, number>();
+  for (const i of all) {
+    const j = pick.get(rows[i]!.group);
+    if (j === undefined || cheaper(i, j)) pick.set(rows[i]!.group, i);
+  }
+  const kept = [...pick.values()], total = kept.reduce((s, i) => s + rows[i]!.weightBps, 0);
+  const w = new Map(kept.map((i) => [i, Math.floor(rows[i]!.weightBps * 10_000 / total)]));
+  const rest = (i: number) => rows[i]!.weightBps * 10_000 % total;
+  [...kept].sort((a, b) => rest(b) - rest(a) || a - b).slice(0, 10_000 - kept.reduce((s, i) => s + w.get(i)!, 0)).forEach((i) => w.set(i, w.get(i)! + 1));
+  /** Null is +infinity, ordered last; `up` rounds the midpoint up. */
+  const median = (value: (r: MimirV1SplitRow) => bigint | null, up = false) => {
+    const order = [...kept].sort((a, b) => {
+      const x = value(rows[a]!), y = value(rows[b]!);
+      return x === y ? a - b : x === null ? 1 : y === null ? -1 : x < y ? -1 : 1;
+    });
+    let sum = 0;
+    for (const [k, i] of order.entries()) {
+      if ((sum += w.get(i)!) < 5_000) continue;
+      const a = value(rows[i]!), b = sum === 5_000 ? value(rows[order[k + 1]!]!) : a;
+      return a === null || b === null ? null : a + (b - a + (up && b !== a ? 1n : 0n)) / 2n;
+    }
+    return null;
+  };
+  const price = median((r) => r.priceX64)!;
+  const bps = (x: bigint, up = false) => Number(((x < 0n ? -x : x) * 10_000n + (up ? price - 1n : 0n)) / price);
+  const far = (spot ? kept : all).reduce((m, i) => { const d = bps(rows[i]!.priceX64 - price); return d > m.valueBps ? { row: i, valueBps: d } : m; }, { row: 0, valueBps: -1 });
+  if (far.valueBps > maxDispersionBps) return { rule: "dispersion", ...far, limitBps: maxDispersionBps };
+  if (spot) return null;
+  const qualified = kept.filter((i) => rows[i]!.kind !== 0), weight = qualified.reduce((s, i) => s + w.get(i)!, 0);
+  if (weight <= 5_000) return { rule: "weight", valueBps: weight };
+  const windows = qualified.flatMap((i) => rows[i]!.kind === 10 ? [] : [rows[i]!.support ?? [0, 0] as const]);
+  const seconds = Math.min(...windows.map((x) => x[1])) - Math.max(...windows.map((x) => x[0]));
+  if (!point && seconds < 120) return { rule: "support", seconds: Math.max(0, seconds) };
+  if (rows.some((r) => r.kind === 9)) return null;
+  const lower = median((r) => r.kind === 0 ? 0n : r.lowerX64), upper = median((r) => r.kind === 0 ? null : r.upperX64, source6);
+  if (lower === null || upper === null || lower === 0n || lower > price || upper < price) return { rule: "bounds" };
+  const width = bps(price - lower > upper - price ? price - lower : upper - price, true);
+  const limit = source6 ? Math.min(100, maxConfidenceBps, maxDispersionBps) : maxConfidenceBps;
+  const value = source6 ? Math.max(1, width, bps(upper - lower, true), ...rows.map((r) => Math.max(1, r.confidenceBps, bps(r.priceX64 - price, true))))
+    : Math.max(width, ...rows.map((r) => r.confidenceBps));
+  return value > limit ? { rule: "confidence", valueBps: value, limitBps: limit } : null;
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // §2.3 `ClassicPublicationProofV1` and `EvidenceV1`.
 

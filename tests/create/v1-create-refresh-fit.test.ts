@@ -18,7 +18,7 @@ import { firstPriceFeed, freshFirstPrice, slotSamples } from './first-price-sim.
 const { medianX64, readPoolPrices, USDC_QUOTE_MINT } = Helpers;
 
 const seen = { widths: [] as number[][], solRows: 1, fail: null as Error | null,
-  malformed: null as string | null, buildFail: false, compiles: 0, noPrices: false };
+  malformed: null as string | null, buildFail: false, compiles: 0, noPrices: false, tooLarge: null as readonly object[] | null };
 const at = (path: string) => new URL(path, import.meta.url).href;
 mock.module(at('../../src/create/helpers.ts'), { namedExports: { ...Helpers,
   readPoolPrices: (...args: Parameters<typeof Helpers.readPoolPrices>) => seen.noPrices ? Promise.resolve(new Map()) : Helpers.readPoolPrices(...args) } });
@@ -34,6 +34,7 @@ mock.module(at('../../src/v1/build.ts'), { namedExports: { ...Build, buildMimirV
 } } });
 mock.module(at('../../src/beta/transactionV1.ts'), { namedExports: { ...TxV1, compileMimirBetaTransactionV1: (...args: Parameters<typeof TxV1.compileMimirBetaTransactionV1>) => {
   seen.compiles++;
+  if (seen.tooLarge && args[0].instructions.some((ix) => seen.tooLarge!.includes(ix))) return Promise.reject(new MimirBetaError('TRANSACTION_TOO_LARGE', 'too large'));
   return TxV1.compileMimirBetaTransactionV1(...args);
 } } });
 let next = 1;
@@ -79,7 +80,7 @@ const reach = { rpcUrl: 'http://127.0.0.1:8899', rowVectors };
 
 const SOL = 'So11111111111111111111111111111111111111112' as Address;
 
-type Family = 'raydium-clmm' | 'raydium-cpmm';
+type Family = 'raydium-clmm' | 'raydium-cpmm' | 'orca-whirlpool';
 async function shape(families: Family | readonly Family[], n: number, solQuoted = false) {
   const store = new Map<Address, Acc>(), pools: MimirBetaEligiblePool[] = [];
   const [solFeed] = await V1.findMimirV1SolFeedPda(programId, USDC_QUOTE_MINT);
@@ -266,6 +267,68 @@ it('the first-price gate refuses a Classic whose CREATE + first refresh is not F
   r.simulateTransaction = simulated({ err: { InstructionError: [d.core.length - 1, { Custom: 1 }] }, logs: [] });
   await expect(d.gate()).resolves.toMatchObject({ instruction: { data: expect.any(Uint8Array) }, rows: 2 });
   expect(rpc.sendTransaction).not.toHaveBeenCalled();
+});
+
+const HBYR_RING = Decoders.decodeV1ClassicFeed(Buffer.from((JSON.parse(readFileSync('tests/fixtures/hbyr/accounts.json', 'utf8')) as {
+  accounts: Record<string, { data: string }> }).accounts['5KbBKhTFc7UmL7676Gzrm16yFwbGqk3z7ZqPNS9msXtX']!.data, 'base64')).rows[0]!.ring;
+/** A first-price post-state with a mainnet ring at `confidenceBps`: Fresh at `price`, else Degraded with `conditions` on its row. */
+const firstPrice = (feed: Address, o: Readonly<{ price?: number; conditions?: number; confidenceBps?: number }> = {}) => {
+  const b = firstPriceFeed(feed, o.conditions ? 0n : 1n, o.conditions ? 1 : 0), v = new DataView(b.buffer);
+  const x64 = BigInt(Math.round((o.price ?? 1) * 1e6)) * (1n << 64n) / 1_000_000n;
+  v.setBigUint64(200, x64 & ((1n << 64n) - 1n), true); v.setBigUint64(208, x64 >> 64n, true);
+  if (o.conditions) { v.setUint16(180, o.conditions, true); b[186] = 1; }
+  const ring = Decoders.decodeV1ClassicFeed(b, feed).rows[0]!.ring.byteOffset;
+  b.set(HBYR_RING, ring);
+  v.setUint16(ring + 104, o.confidenceBps ?? 10, true); v.setUint16(ring + 376, o.confidenceBps ?? 10, true);
+  return b;
+};
+/** simulateTransaction answering call k with `states[k]`: a post-state, or an error. */
+const answers = (states: readonly (Uint8Array | { err: object })[], wires: string[]) => (wire: string) => ({ send: async () => {
+  const next = states[wires.push(wire) - 1];
+  return { context: { slot: 9n }, value: next instanceof Uint8Array ? { err: null, accounts: [{ data: [Buffer.from(next).toString('base64'), 'base64'] }] } : { ...next, logs: [] } };
+} });
+
+it('a split creation refuses where the fused first price would, before CREATE: each row alone, then the cross-row rule (sets that fit one transaction, fresh and refused)', async () => {
+  const NOT_READY = 256, PAUSED = 1, groups: Family[] = ['orca-whirlpool', 'raydium-clmm'];
+  const name = (args: unknown, i: number) => { const pool = (args as { pools: MimirBetaEligiblePool[] }).pools[i]!; return `FIT · ${Helpers.venueLabel(pool.family)} pool ${Helpers.shortAddress(pool.pool)}`; };
+  // `fused`: the program's post-state for the set (classic_refresh.rs): a stamped row is Degraded with its condition; an all-spot dispersion
+  // or confidence refusal is NOT_READY over every row. `alone`: each row's own CREATE + first refresh. Two venue groups weigh 5,000 bps each.
+  const cases: readonly { name: string; families: Family[]; alone: (cap: number) => object[]; fused: (cap: number) => object; words: ((args: unknown, cap: number) => string) | null }[] = [
+    { name: 'two venue groups 2% apart', families: groups, alone: () => [{ price: 1 }, { price: 1.02 }], fused: () => ({}), words: null },
+    { name: 'two venue groups 5% apart', families: groups, alone: () => [{ price: 1 }, { price: 1.05 }], fused: () => ({ conditions: NOT_READY }),
+      words: (args) => `${name(args, 0)}: 2.43% from the pools' median · limit 2%. Choose other pools. Nothing was sent.` },
+    { name: 'a paused pool', families: groups, alone: () => [{ price: 1 }, { conditions: PAUSED }], fused: () => ({ conditions: PAUSED }),
+      words: (args) => `${name(args, 1)}: pool paused. Choose other pools. Nothing was sent.` },
+    { name: 'a pool over its confidence limit', families: groups, alone: (cap) => [{ conditions: NOT_READY, confidenceBps: cap + 100 }, { price: 1 }],
+      fused: (cap) => ({ conditions: NOT_READY, confidenceBps: cap + 100 }),
+      words: (args, cap) => `${name(args, 0)}: confidence ${(cap + 100) / 100}% · limit ${cap / 100}%. Choose other pools. Nothing was sent.` },
+    { name: 'one venue group 50% apart, one row kept', families: ['raydium-clmm', 'raydium-cpmm'], alone: () => [{ price: 1 }, { price: 1.5 }], fused: () => ({}), words: null },
+  ];
+  for (const c of cases) {
+    const { rpc, args } = await shape(c.families, 2);
+    const d = await draftV1Classic({ deployment, rpc, ...reach } as never, args), cap = d.v1.policy.maxConfidenceBps;
+    const r = rpc as unknown as { simulateTransaction: unknown }, fusedWires: string[] = [], splitWires: string[] = [];
+    r.simulateTransaction = answers([firstPrice(d.v1.feed, c.fused(cap))], fusedWires);
+    const fused = await d.gate().then(() => null, (e: Error) => e);
+    seen.tooLarge = d.core; seen.widths = [];
+    r.simulateTransaction = answers(c.alone(cap).map((o) => firstPrice(d.v1.feed, o)), splitWires);
+    const split = await d.gate().then(() => null, (e: Error) => e).finally(() => { seen.tooLarge = null; });
+    expect([c.name, fusedWires.length, splitWires.length, seen.widths.map((w) => w.length), fused === null, split === null])
+      .toEqual([c.name, 1, 2, [1, 1], c.words === null, c.words === null]);
+    if (c.words) { expect(split).toBeInstanceOf(UnpriceableFeedError); expect(split!.message).toBe(c.words(args, cap)); }
+    expect(rpc.sendTransaction).not.toHaveBeenCalled();
+  }
+  // Out of compute together is the split route too; a one-row CREATE that fails alone gives no verdict.
+  const { rpc, args } = await shape(groups, 2);
+  const d = await draftV1Classic({ deployment, rpc, ...reach } as never, args), r = rpc as unknown as { simulateTransaction: unknown }, wires: string[] = [];
+  r.simulateTransaction = answers([{ err: { InstructionError: [d.core.length, 'ComputationalBudgetExceeded'] } }, firstPrice(d.v1.feed),
+    firstPrice(d.v1.feed, { conditions: PAUSED })], wires);
+  await expect(d.gate()).rejects.toThrow(`${name(args, 1)}: pool paused. Choose other pools. Nothing was sent.`);
+  expect(wires).toHaveLength(3);
+  seen.tooLarge = d.core; wires.length = 0;
+  r.simulateTransaction = answers([{ err: { InstructionError: [0, { Custom: 1 }] } }], wires);
+  await expect(d.gate().finally(() => { seen.tooLarge = null; })).resolves.toMatchObject({ rows: 2 });
+  expect(wires).toHaveLength(1);
 });
 
 it('the live gap counts one pool per venue group, against the equal-weight median; the observed price sets the exponent', async () => {

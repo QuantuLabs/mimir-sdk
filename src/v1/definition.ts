@@ -338,9 +338,17 @@ export async function prepareMimirV1ClassicCreation(rpc: MimirBetaFinalizedRpc, 
   }));
   const facts = [...new Set([a.baseMint, a.quoteMint, ...pools.flatMap((pool) => pool.creation.staticAccounts.map((x) => x.address))])]
     .map((address) => { const x = need(address); return { address, owner: x.owner, executable: x.executable }; });
-  return { policy, widenedBy: sealed?.widenedBy ?? [], classicRefreshFeeLamports, ...await planMimirV1ClassicCreationFromPools({ programId: a.programId, payer: a.payer, ticker: a.ticker, baseMint: a.baseMint, quoteMint: a.quoteMint,
-    baseDecimals: need(a.baseMint).data[44]!, quoteDecimals: need(a.quoteMint).data[44]!, variant, registryEpoch: epoch, policy, pools,
-    physicalAccounts: facts, rows, colaMint: admin.collateralMint ?? betaError("CREATION_CONTEXT_REQUIRED", "V1 admin has no COLA mint"),
-    colaBaseAmountRaw: admin.collateralAmountRaw, tickerTierTenths: admin.tickerTierTenths, ...(temporalMode ? { temporalMode, dlmmPointRows: dlmmPoints } : {}),
-    ...(a.solFeed ? { solFeed: a.solFeed, solFeedData: need(a.solFeed).data } : {}), ...(a.prefix ? { prefix: a.prefix } : {}) }) };
+  const create = (only?: number) => {
+    const pick = <T>(xs: readonly T[]) => only === undefined ? xs : [xs[only]!];
+    return planMimirV1ClassicCreationFromPools({ programId: a.programId, payer: a.payer, ticker: a.ticker, baseMint: a.baseMint, quoteMint: a.quoteMint,
+      baseDecimals: need(a.baseMint).data[44]!, quoteDecimals: need(a.quoteMint).data[44]!, variant, registryEpoch: epoch,
+      policy: only === undefined ? policy : { ...policy, minSources: 1 }, pools: pick(pools),
+      physicalAccounts: facts, rows: pick(rows), colaMint: admin.collateralMint ?? betaError("CREATION_CONTEXT_REQUIRED", "V1 admin has no COLA mint"),
+      colaBaseAmountRaw: admin.collateralAmountRaw, tickerTierTenths: admin.tickerTierTenths, ...(temporalMode ? { temporalMode, dlmmPointRows: pick(dlmmPoints) } : {}),
+      ...(a.solFeed ? { solFeed: a.solFeed, solFeedData: need(a.solFeed).data } : {}), ...(a.prefix && only === undefined ? { prefix: a.prefix } : {}) });
+  };
+  const sealedPolicy = { policy, widenedBy: sealed?.widenedBy ?? [], classicRefreshFeeLamports };
+  /** Row `i` alone: the CREATE of a one-row definition with the same descriptor, recipe, floors and policy caps. */
+  const row = async (i: number) => ({ ...sealedPolicy, ...await create(i) });
+  return { ...sealedPolicy, row, ...await create() };
 }
