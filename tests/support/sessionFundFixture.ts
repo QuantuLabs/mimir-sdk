@@ -2,6 +2,7 @@
 import { mock } from "node:test";
 import bs58 from "bs58";
 import { Keypair, Transaction } from "@solana/web3.js";
+import { shownWarnings } from "../../src/create/facade.js";
 
 const MIMIR = "hBYrGHXVCQsnduDERkVnViCXNYawpHCvN5y3GsMiMiR", CORE = "CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d", REG = "8oo4dC4JvBLwy5tGgiH3WwK4B9PWxL9Z4XjA2jzkQMbQ";
 const TOKEN = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA", ATA_P = "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL";
@@ -77,7 +78,7 @@ const submitFake = async (_r: unknown, _w: string, wire: Uint8Array, signature: 
   fx.statuses.set(signature, "ok"); return { outcome: "confirmed", slot: 1n };
 };
 const at = (path: string) => new URL(`../../src/${path}`, import.meta.url).href;
-mock.module(at("create/facade.ts"), { namedExports: { facadeRpc: () => rpc, jupiterSwapBuild: () => async () => ({}), submit: submitFake } });
+mock.module(at("create/facade.ts"), { namedExports: { facadeRpc: () => rpc, jupiterSwapBuild: () => async () => ({}), shownWarnings, submit: submitFake } });
 mock.module(at("v1/decoders.ts"), { namedExports: { ...real_decoders,
   decodeV1ClassicFeed: (d: Uint8Array) => { const f = feedOf(d); return { owner: { creator: f.creator, identityAsset: f.identityAsset }, proof: f.priced ? { flags: 1 } : null }; },
   decodeV1CompositeFeed: () => { throw new Error("not composite"); } } });

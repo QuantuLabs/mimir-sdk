@@ -16,7 +16,7 @@ import { readRentExemptLamports, SOL_QUOTE_MINT } from "../create/helpers.js";
 import { quoteTxV1Fee } from "../create/txv1-fee.js";
 import { LegacyFailure, shownError, type MimirSigner } from "../wallet.js";
 import type * as Facade from "../create/facade.js";
-import { facadeRpc, jupiterSwapBuild, submit } from "../create/facade.js";
+import { facadeRpc, jupiterSwapBuild, shownWarnings, submit } from "../create/facade.js";
 import { brokenInvariant, cleanupActions, ONE_SOL, decide, decodeTokenAccount, deposit, firstTransferLamports, RETURN_FEE, STEP_SLACK, type Action, type CleanupAction, type FeedFacts, type Snap, type TokenAccount } from "./rules.js";
 import { unavailable, type SessionOutcome, type SessionRecord, type SessionStore } from "./store.js";
 import { transferFeedInstructions } from "./transfer.js";
@@ -24,7 +24,8 @@ import { accounts, addressOk, evidence, fence, fenced, statuses, u64Ok, type Evi
 
 type Plan = Facade.FeedPlan | Facade.CompositePlan;
 type Created = { state: "ready"; ticker: string; feed: string; signatures: unknown[]; cost: { sol: string; lamports: bigint } } & Record<string, unknown>;
-export type SessionEvent = { kind: "fund" | "transfer" | "return"; state: "prepared" | "signed" | "sent" | "finalized"; signature?: string; lamports?: bigint; to?: string; retry?: true }
+/** `warnings` (fund prepared): the plan's pools not used, reduced security and a first price not checked, once each. */
+export type SessionEvent = { kind: "fund" | "transfer" | "return"; state: "prepared" | "signed" | "sent" | "finalized"; signature?: string; lamports?: bigint; to?: string; retry?: true; warnings?: string[] }
   | { kind: Facade.StepEvent["kind"]; state: "waiting"; reason: "unpriceable"; attempt: number };
 export type Returned = { lamports: bigint; colaRaw: bigint; burnedColaRaw: bigint; left: string[] };
 /** What `Mimir` lends the session runner: planning and today's `#run`, with the session as payer. */
@@ -291,12 +292,13 @@ async function startLocked(host: SessionHost, kind: "feed" | "index", args: Reco
   const out = await host.store.lock(address, async () => {
     const rpc = rpcOf(host);
     const d = await checkedDeposit(host, rpc, rec, owner);
+    if (d.first) sameSelection(d.first, d.plan);
     const initial = approval(d.plan.maxRefreshFeeLamports ?? 0n, reducedSecurity(d.plan), d.plan.tariffColaRaw);
     rec.sessionApproval = reviewed ? { ...reviewed, tariffColaRaw: reviewed.tariffColaRaw ?? initial.tariffColaRaw } : initial;
     reviewedPlan(rec, d.plan);
     rec.colaCap = String(d.colaCap); rec.firstTransfer = String(d.terms.firstTransfer);
     if (d.rate) rec.rate = d.rate;
-    await fund(host, rpc, rec, d.lamports, 0n);
+    await fund(host, rpc, rec, d.lamports, 0n, shownWarnings(d.plan.warnings));
     return continueSession(host, rec, true);
   }).catch((e) => {
     if (e instanceof MimirError && e.code === "REVIEW_CHANGED" && !rec.fund.want) throw e;
@@ -322,10 +324,18 @@ export async function sizeDeposit(host: Pick<SessionHost, "plan" | "buildSwap">,
   const terms = { planLamports: plan.totalLamports, tokenAccountRent: plan.tariffColaRaw > 0n ? rent165 : 0n, rentMin0: rent0, colaIn, firstTransfer };
   return { plan, terms, rate, ...deposit(terms) };
 }
-/** The sizing of a session address without SOL: its first price is simulated with `owner` paying the fee and lending the deposit. */
+/** The sizing of a session address without SOL: its first price is simulated with `owner` paying the fee and lending the deposit; `first`, the plan before. */
 async function checkedDeposit(host: Pick<SessionHost, "plan" | "buildSwap">, rpc: Rpc, rec: Pick<SessionRecord, "address" | "kind" | "args">, owner?: string) {
   const d = await sizeDeposit(host, rpc, rec);
-  return d.plan.unchecked && owner ? sizeDeposit(host, rpc, rec, { simulation: { payer: owner, lamports: d.lamports } }) : d;
+  return d.plan.unchecked && owner ? { ...await sizeDeposit(host, rpc, rec, { simulation: { payer: owner, lamports: d.lamports } }), first: d.plan } : { ...d, first: undefined };
+}
+/** The checked plan funds the pools and recipes planned before it; a fallback to spot is approved apart (`reducedSecurity`). */
+function sameSelection(before: Plan, after: Plan) {
+  const of = (p: Plan) => p.args as { pools?: readonly string[]; recipe?: readonly string[] } | undefined, text = (xs?: readonly string[]) => xs?.join(", ") ?? "none";
+  const [a, b] = [of(before), of(after)], spot = reducedSecurity(before) || reducedSecurity(after);
+  const changed = [...JSON.stringify(a?.pools) !== JSON.stringify(b?.pools) ? [`pools ${text(b?.pools)} instead of ${text(a?.pools)}`] : [],
+    ...!spot && JSON.stringify(a?.recipe) !== JSON.stringify(b?.recipe) ? [`recipes ${text(b?.recipe)} instead of ${text(a?.recipe)}`] : []];
+  if (changed.length) reviewChanged(`Once its first price was checked, the plan selects ${changed.join(" and ")}; nothing was funded. Pass the pools and recipes to keep, or approve the new selection`);
 }
 /** The dry run of the session route: the plan and the exact first deposit for a fresh session address. Stores and signs nothing. */
 export async function previewSession(host: Pick<SessionHost, "rpcUrl" | "plan" | "buildSwap" | "wallet">, kind: "feed" | "index", args: Record<string, unknown>) {
@@ -335,9 +345,9 @@ export async function previewSession(host: Pick<SessionHost, "rpcUrl" | "plan" |
 }
 
 /** Step 2: one legacy SystemProgram.transfer(owner → session). The prompt opens right after the blockhash; one more prompt only when the first cannot land: a sign-only call that threw, or our signed wire proven excluded. */
-async function fund(host: SessionHost, rpc: Rpc, rec: SessionRecord, lamports: bigint, have: bigint) {
+async function fund(host: SessionHost, rpc: Rpc, rec: SessionRecord, lamports: bigint, have: bigint, warnings: string[] = []) {
   const web3 = await import("@solana/web3.js");
-  for (let attempt = 0; ; attempt++) if (await fundOnce(host, rpc, rec, lamports, have, web3, attempt > 0) === "landed") return;
+  for (let attempt = 0; ; attempt++) if (await fundOnce(host, rpc, rec, lamports, have, web3, attempt > 0, warnings) === "landed") return;
 }
 const expiryError = (e: unknown) => /blockhash|block height|expired/i.test(String((e as Error)?.message ?? e));
 const FUND_OUTAGE_MS = 150_000;
@@ -349,7 +359,7 @@ function timed<T>(work: PromiseLike<T>, ms: number): Promise<T> {
 const FUND_FEE = 5_000n;
 /** A funding attempt that has not landed and is not proven unable to land. Older records carry no `want`: their first landing shows in `after`. */
 const fundUnresolved = (r: SessionRecord) => !r.fund.settled && (r.fund.want !== undefined || !!r.fund.open || (!r.after.length && big(r.fund.lastValidBlockHeight) > 0n));
-async function fundOnce(host: SessionHost, rpc: Rpc, rec: SessionRecord, lamports: bigint, have: bigint, web3: typeof import("@solana/web3.js"), retry: boolean): Promise<"landed" | "retry"> {
+async function fundOnce(host: SessionHost, rpc: Rpc, rec: SessionRecord, lamports: bigint, have: bigint, web3: typeof import("@solana/web3.js"), retry: boolean, warnings: string[]): Promise<"landed" | "retry"> {
   const { Transaction, SystemProgram, PublicKey, ComputeBudgetProgram } = web3;
   if (big(rec.funded) + lamports > ONE_SOL) throw new MimirError("SESSION_UNAVAILABLE", `the session's payments would reach ${big(rec.funded) + lamports} lamports, above 1 SOL`, "never");
   const outage = host.fundOutageMs ?? FUND_OUTAGE_MS, want = have + lamports, prior = retry ? big(rec.fund.deadlineHeight) : undefined;
@@ -362,7 +372,7 @@ async function fundOnce(host: SessionHost, rpc: Rpc, rec: SessionRecord, lamport
   await (globalThis as { navigator?: { storage?: { persist?: () => Promise<boolean> } } }).navigator?.storage?.persist?.().catch(() => false);
   let block: { blockhash: string; lastValidBlockHeight: bigint | number };
   try {
-    await host.onStep?.({ kind: "fund", state: "prepared", lamports, to: rec.address, ...(retry ? { retry: true as const } : {}) });
+    await host.onStep?.({ kind: "fund", state: "prepared", lamports, to: rec.address, ...(retry ? { retry: true as const } : {}), ...(warnings.length ? { warnings } : {}) });
     block = (await rpc.getLatestBlockhash({ commitment: "confirmed" }).send()).value;
   } catch (e) {
     rec.fund.settled = true; delete rec.fund.open; delete rec.fund.openedAt;
@@ -516,7 +526,7 @@ async function continueSession(host: SessionHost, rec: SessionRecord, live: bool
     if (!live) return cantFund(need);
     const prevCap = rec.colaCap;
     if (raisedCap !== undefined) { rec.colaCap = String(raisedCap); await host.store.put(rec); }
-    try { await fund(host, rpc, rec, need - have, have); } catch (e) {
+    try { await fund(host, rpc, rec, need - have, have, shownWarnings(plan.warnings)); } catch (e) {
       if (e instanceof MimirError && e.code === "PENDING") throw e;
       if (raisedCap !== undefined) { rec.colaCap = prevCap; await host.store.put(rec); }
       if (e instanceof MimirError && e.code === "EXPIRED") throw e;

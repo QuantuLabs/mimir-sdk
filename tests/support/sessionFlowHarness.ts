@@ -4,6 +4,7 @@ import { mock } from "node:test";
 import bs58 from "bs58";
 import { MimirError } from "../../src/easy/error.js";
 import { LegacyFailure } from "../../src/wallet.js";
+import { shownWarnings } from "../../src/create/facade.js";
 import type { SessionRecord } from "../../src/session/store.js";
 
 export const MIMIR = "hBYrGHXVCQsnduDERkVnViCXNYawpHCvN5y3GsMiMiR", CORE = "CoREENxT6tW1HoK8ypY1SxRMZTcVPm7R94rH4PZNhX7d", REG = "8oo4dC4JvBLwy5tGgiH3WwK4B9PWxL9Z4XjA2jzkQMbQ";
@@ -137,7 +138,7 @@ export const rpc = {
 const at = (path: string) => new URL(`../../src/${path}`, import.meta.url).href;
 const real_decoders = await import("../../src/v1/decoders.ts?real" as string);
 let nextId = 1;
-mock.module(at("create/facade.ts"), { namedExports: { facadeRpc: () => rpc, jupiterSwapBuild: () => async () => ({}),
+mock.module(at("create/facade.ts"), { namedExports: { facadeRpc: () => rpc, jupiterSwapBuild: () => async () => ({}), shownWarnings,
   submit: async (_r: unknown, _w: string, wire: Uint8Array, signature: string) => {
     const id = idOf(wire);
     if (s.fakeConfirm === txs.get(id)!.kind) { s.statuses.set(signature, "ok"); return { outcome: "confirmed", slot: 1n }; }

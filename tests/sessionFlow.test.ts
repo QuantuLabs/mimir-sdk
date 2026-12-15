@@ -1141,6 +1141,25 @@ assert.equal(failed, 0, `${failed} R2 checks failed`);
   await assert.rejects(startSession(judged(spot) as never, "feed", { mint: "M", sessionApproval: { maxRefreshFeeLamports: 7n, reducedSecurity: false, tariffColaRaw: TARIFF } }),
     (e: MimirError) => e.code === "REVIEW_CHANGED" && /reduced security/.test(e.message));
   assert.deepEqual([s.fundCalls - funds, s.landed, await store.get(planned[0]!.address)], [0, [], undefined]);
+  // The deposit prompt shows the checked plan's warnings, once each.
+  const missing = "first price not checked before payment: WIF: its simulation returned no account", prompts: unknown[] = [];
+  const warned = { ...judged((plan) => ({ ...plan, warnings: [...plan.warnings, missing, "totalLamports excludes the ticker tariff (tariffCola); the buy-cola review shows its SOL amount", missing] })),
+    onStep: async (e: { kind: string; state: string; warnings?: string[] }) => { if (e.kind === "fund" && e.state === "prepared") prompts.push(e.warnings); } };
+  reset(); planned.length = 0;
+  assert.deepEqual([(await startSession(warned as never, "feed", { mint: "M" })).state, prompts], ["ready", [[missing]]]);
+  // A checked plan that selects other pools or recipes goes back to review, unfunded; a fallback to spot is approved apart.
+  const selecting = (checked: object, warnings: string[] = []) => ({ ...base, plan: async (rec: { address: string }, extra: { simulation?: Sim }) => {
+    planned.push({ address: rec.address });
+    const plan = { ...await base.plan(rec), args: { pools: ["P1"], recipe: ["native-bounded"] } };
+    return extra.simulation || s.chain.has(rec.address) ? { ...plan, args: { ...plan.args, ...checked }, warnings: [...plan.warnings, ...warnings] } : { ...plan, unchecked: "WIF: its payer has no SOL to simulate it" };
+  } });
+  for (const [checked, words] of [[{ pools: ["P2"] }, "pools P2 instead of P1"], [{ recipe: ["current-point"] }, "recipes current-point instead of native-bounded"]] as const) {
+    reset(); planned.length = 0; funds = s.fundCalls;
+    await assert.rejects(startSession(selecting(checked) as never, "feed", { mint: "M" }), (e: MimirError) => e.code === "REVIEW_CHANGED" && e.message.includes(`the plan selects ${words}; nothing was funded`));
+    assert.deepEqual([s.fundCalls - funds, s.landed, await store.get(planned[0]!.address)], [0, [], undefined], words);
+  }
+  reset(); planned.length = 0;
+  assert.equal((await startSession(selecting({ recipe: ["default"] }, ["reduced security: WIF of Orca cannot publish a Fresh native first price; spot instead"]) as never, "feed", { mint: "M" })).state, "ready");
   for (const r of await store.list()) await store.delete(r.address);
 }
 // A step signed by the session, then refused PLAN_STALE (retry now) by the facade's signed simulation, was never sent: it is rebuilt
