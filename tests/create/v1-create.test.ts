@@ -214,6 +214,42 @@ it('a snapshot child the index cannot read is refused by name before any pool is
 const SOL = 'So11111111111111111111111111111111111111112' as Address;
 const compositePolicy = { priceExponent: -8, maxSnapshotAgeSlots: 150, maxComponentSnapshotAgeSlots: 150, maxComponentConfidenceBps: 500, maxComponentDispersionBps: 100 };
 
+it('a journey that prepares its index returns the index first-price verdict, from one simulation, with or without funding', async () => {
+  const data = new Uint8Array(readFileSync('tests/fixtures/layout_v1/classic/reference_usdc_cpmm_m0.bin'));
+  const store = new Map<Address, Acc>(), ids = [addr(60), addr(61)], feeds: Address[] = [];
+  for (const id of ids) {
+    const [feed] = await V1.findMimirV1ClassicFeedPda(programId, id), bytes = data.slice();
+    bytes.set(getAddressEncoder().encode(feed), 48); bytes.set(getAddressEncoder().encode(id), 16);
+    store.set(feed, { owner: programId, executable: false, data: bytes }); feeds.push(feed);
+  }
+  const rpc = await chain(store);
+  await asTreasury(store);
+  const [ata] = await V1.findMimirV1AssociatedTokenAddress(payer, cola), funded = new Uint8Array(165);
+  funded.set(getAddressEncoder().encode(cola)); funded.set(getAddressEncoder().encode(payer), 32); new DataView(funded.buffer).setBigUint64(64, 10n ** 15n, true); funded[108] = 1;
+  store.set(ata, { owner: TOKEN, executable: false, data: funded });
+  // The index's own simulation returns no account; each component's is Fresh.
+  let index = 0;
+  rpc.simulateTransaction = ((w: string, c?: { accounts?: { addresses: readonly Address[] } }) => {
+    const at = c?.accounts?.addresses[0];
+    if (!at || feeds.includes(at)) return freshFirstPrice(w, c);
+    index++;
+    return { send: async () => ({ context: { slot: 9n }, value: { err: null, logs: [], accounts: [null] } }) };
+  }) as never;
+  const spy = vi.spyOn(review, 'prepareReview').mockImplementation(async (a) => ({ step: a.step, review: { simulation: { contextSlot: 9n } },
+    transaction: { serializedTransaction: new Uint8Array(900), packet: { accountCount: 20, instructionCount: 1, signatureCount: 1 } } }) as never);
+  const input = { authority: payer, ticker: 'PAIR', quoteMint: USDC_QUOTE_MINT, displayName: '', policy: compositePolicy, identity: { asset: addr(70), agentUri: '' },
+    creatorCollateralTokenAccount: ata, components: await Promise.all(ids.map(async (feedId) => ({ feedId, sourceConfig: (await V1.findMimirV1SourceConfigAddress(programId, feedId, 0))[0], quantityX64: 1n << 64n }))) };
+  const run = async (extra: object) => {
+    index = 0;
+    const j = await prepareV1CompositeFeedJourney(deps(rpc), { input: { ...input, ...extra } } as never, rpc as never);
+    return [j.next?.operationId, j.unchecked, index];
+  };
+  try {
+    const none = 'PAIR: its simulation returned no account';
+    expect([await run({}), await run({ allowCollateralFunding: true })]).toEqual([['root', none, 1], ['root', none, 1]]);
+  } finally { spy.mockRestore(); }
+});
+
 it('composite CREATE carries the media memo: the real review simulates [memo, 95, 87] in one wire', async () => {
   const data = new Uint8Array(readFileSync('tests/fixtures/layout_v1/classic/reference_usdc_cpmm_m0.bin'));
   const store = new Map<Address, Acc>();

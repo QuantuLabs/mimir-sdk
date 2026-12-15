@@ -1133,7 +1133,7 @@ export async function prepareV1CompositeFeed(deps: V1CreationDependencies, args:
   return reviewed(d.coherence?.dependencies ?? deps, { coherence: d.coherence, contextSlot: d.contextSlot, kind: 'composite', authority: args.authority, feedId: d.feedId, feed: d.composite, ticker: args.ticker,
     displayName: args.displayName || null, core: d.core, specs: d.specs, draft: d.draft, selectedPools: null, funding: args, protocolFeeLamports: d.protocolFeeLamports, firstPriceCost: d.firstPriceCost, landed: landedOf(args), landedSlot: landedSlotOf(args),
     definition: v1CompositeDefinition(d.composite, { feedId: d.feedId, creator: args.authority, priceExponent: args.policy.priceExponent, components: d.draft.components }),
-    memo: (args as PrepareCompositeFeedArgs & { mediaMemoSha?: string }).mediaMemoSha, gate: async () => (await d.gate())(), tolerance: d.tolerance }).catch(async (error: unknown) => {
+    memo: (args as PrepareCompositeFeedArgs & { mediaMemoSha?: string }).mediaMemoSha, gate: async () => (args as { gated?: Gated }).gated ?? (await d.gate())(), tolerance: d.tolerance }).catch(async (error: unknown) => {
     if (!(error instanceof MimirBetaSimulationError && error.customCode === 65 && error.programId === program)) throw error;
     const [account] = (await new FinalizedRpcReader((d.coherence?.dependencies ?? deps).rpc as never, 'confirmed').accounts([d.composite]).catch(() => undefined))?.value ?? [];
     existingComposite(program, d.composite, account?.owner === program ? account : { owner: program, lamports: 0n, data: new Uint8Array() });
@@ -1293,7 +1293,7 @@ export async function prepareV1CompositeFeedJourney(deps: V1CreationDependencies
   const rootState = await receiptState(rpc, rootReceipts, undefined, observations => publish?.('root', observations));
   const terminal = !next && !pending.length && action === 'review-next-step' && ['confirmed', 'finalized'].includes(rootState.state);
   let remainingCosts: MimirBetaFundingCosts | null = null;
-  let firstPriceCost: FirstPriceCost | undefined, unchecked: string | undefined;
+  let firstPriceCost: FirstPriceCost | undefined, unchecked: string | undefined, gated: Gated | undefined;
   // Every pending child and the index are drafted together before the first payable step, on both funding paths.
   if (action === 'review-next-step' && !terminal) {
     const projected = new Map<Address, ProjectedChild>();
@@ -1351,6 +1351,7 @@ export async function prepareV1CompositeFeedJourney(deps: V1CreationDependencies
     const verdicts: Gated[] = [];
     for (const gate of gates) verdicts.push(await gate());
     unchecked = verdicts.map((v) => v.unchecked).filter(Boolean).join('; ') || undefined;
+    if (judge && (rootState.state === 'none' || rootState.state === 'retry')) gated = verdicts.at(-1);
     remainingCosts = await requireFunding(coherence?.dependencies ?? deps, input, { draftHash: intent.draftHash, compositeJourney: preview, ...firstPriceCost,
       ...(unchecked ? { unchecked } : {}), ...(verdicts.some((v) => v.split) ? { splitFirstPrice: true } : {}) }, steps, fundingSlot, coherence, rootTolerance);
   }
@@ -1367,8 +1368,9 @@ export async function prepareV1CompositeFeedJourney(deps: V1CreationDependencies
     if (state === 'pending' || state === 'confirmed' || state === 'blocked') action = state === 'blocked' ? 'blocked' : 'await-finality';
     else {
       const prepared = await prepareV1CompositeFeed(deps, { ...input, ...(coherence ? { fundingContext: coherence.context } : {}), fullCollateralPurchase: false, components, ...(state === 'none' ? {} : { receipts: rootReceipts }),
-        ...(slot === undefined ? {} : { landedSlot: slot }) } as PrepareCompositeFeedArgs);
+        ...(slot === undefined ? {} : { landedSlot: slot }), ...(gated ? { gated } : {}) } as PrepareCompositeFeedArgs);
       drafts.set('root', prepared.canonicalDraftJson);
+      unchecked ??= prepared.unchecked;
       if (prepared.next) {
         firstPriceCost = { maxRefreshFeeLamports: prepared.maxRefreshFeeLamports!, refreshRows: prepared.refreshRows! };
         if (state === 'retry') await assertV1Replacement(rootReceipts[0]!, prepared.next.review as ReviewedCreate);
