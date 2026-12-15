@@ -44,6 +44,11 @@ failNext = new MimirError("UNPRICEABLE", "WIF exists without a price yet: its fi
 const fp = await m.createFeed({ mint: MINT, pools: ["P1"], via: "session" }).catch((x) => x) as MimirError;
 assert.equal(fp.code, "UNPRICEABLE");
 assert.doesNotMatch(fp.message, /after:/, "fix4 F7a: the first-price advice never reaches a session caller");
+// A session run (its own sign) refused PLAN_STALE is not rebuilt inside #run: the session runner owns its rebuilds.
+const runs = runOpts.length;
+failNext = new MimirError("PLAN_STALE", "create+price: the signed transaction no longer simulates; nothing was sent", "now");
+const stale = await m.createFeed({ mint: MINT, pools: ["P1"], via: "session" }).catch((x) => x) as MimirError;
+assert.deepEqual([stale.code, runOpts.length - runs], ["PLAN_STALE", 1]);
 const { typed } = await import("../src/create/facade.ts?real" as string) as typeof import("../src/create/facade.js");
 const kept = (() => { try { return typed(Object.assign(new MimirError("PENDING", "x", "later"), { session: "S1" }), [{ kind: "create", signature: "sig" }] as never); } catch (x) { return x; } })() as MimirError & { session?: string };
 assert.equal(kept.session, "S1", "fix4 F7a: typed keeps session with a legacy after");

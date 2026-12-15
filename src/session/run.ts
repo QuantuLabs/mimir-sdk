@@ -467,16 +467,22 @@ const extraOf = (host: SessionHost, rec: SessionRecord) => ({ session: { keptLam
 async function continueSession(host: SessionHost, rec: SessionRecord, live: boolean): Promise<Created & { returnedLamports: bigint }> {
   const rpc = rpcOf(host);
   let extra = extraOf(host, rec), plan!: Plan, waits = 0, rebuilds = 0, step: Facade.StepEvent["kind"] = "create+price", stopped = false;
-  /** A: UNPRICEABLE before any CREATE may land waits for the pool, at most 8 times over the whole continuation. */
+  const pause = () => new Promise((r) => setTimeout(r, host.unpriceableWaitMs ?? 10_000));
+  /** A: UNPRICEABLE (not `now`) before any CREATE may land waits for the pool, at most 8 times over the whole continuation. */
   const waitPool = async (e: unknown) => {
-    if (!(e instanceof MimirError) || e.code !== "UNPRICEABLE" || waits >= UNPRICEABLE_RETRIES || await mayHaveCreated(rpc, rec, host.rpcUrl)) return false;
+    if (!(e instanceof MimirError) || e.code !== "UNPRICEABLE" || e.retry === "now" || waits >= UNPRICEABLE_RETRIES || await mayHaveCreated(rpc, rec, host.rpcUrl)) return false;
     try { await host.onStep?.({ kind: step, state: "waiting", reason: "unpriceable", attempt: ++waits }); } catch (error) { stopped = true; throw error; }
-    await new Promise((r) => setTimeout(r, host.unpriceableWaitMs ?? 10_000));
+    await pause();
     return true;
   };
-  /** A `now` error rebuilds from fresh reads, at most REBUILDS times over the whole continuation; then the session refunds. */
-  const rebuild = (e: unknown) => e instanceof MimirError && e.retry === "now" && rebuilds++ < REBUILDS;
-  const replan = async () => { for (;;) try { plan = reviewedPlan(rec, await host.plan(rec, extra)); return; } catch (e) { if (!await waitPool(e) && !rebuild(e)) throw e; } };
+  /** A `now` error rebuilds from fresh reads, a temporary one after a pause, at most REBUILDS times over the whole continuation; then the
+   *  session refunds, or after a temporary one stays pending for resumeSessions(). */
+  const rebuild = async (e: unknown) => {
+    if (!(e instanceof MimirError) || (e.retry !== "now" && !temporary(e)) || rebuilds++ >= REBUILDS) return false;
+    if (e.retry !== "now") await pause();
+    return true;
+  };
+  const replan = async () => { for (;;) try { plan = reviewedPlan(rec, await host.plan(rec, extra)); return; } catch (e) { if (!await waitPool(e) && !await rebuild(e)) throw e; } };
   const planFailed = (e: unknown) => stopped ? Promise.reject(e) : e instanceof MimirError && e.code === "UNPRICEABLE" ? refund(host, rpc, rec, e) : replanFailed(host, rpc, rec, e);
   try { await replan(); } catch (e) { return planFailed(e); }
   const [rent0, rent165, [s]] = await Promise.all([readRentExemptLamports(rpc as never, 0n), readRentExemptLamports(rpc as never, 165n), read(rpc, [rec.address])]);
@@ -542,7 +548,8 @@ async function continueSession(host: SessionHost, rec: SessionRecord, live: bool
       created = await host.create(rec, async () => { if (first) { const p = first; first = undefined; return p; } return planned.current = await noBuy(rpc, rec, reviewedPlan(rec, await host.plan(rec, extra))); }, sign, onStep, reuse);
     } catch (e) {
       if (stopped || !(e instanceof MimirError) || e.code === "PENDING") throw e;
-      if (await waitPool(e) || rebuild(e)) { reuse = await landedBuys(rpc, rec); continue; }
+      if (await waitPool(e) || await rebuild(e)) { reuse = await landedBuys(rpc, rec); continue; }
+      if (temporary(e)) throw paused(e);
       if (e.retry !== "never" && e.retry !== "now" && e.code !== "UNPRICEABLE") throw e;
       return refund(host, rpc, rec, e);
     }
@@ -552,6 +559,9 @@ async function continueSession(host: SessionHost, rec: SessionRecord, live: bool
   return { ...created, returnedLamports: returned.lamports, returned };
 }
 const UNPRICEABLE_RETRIES = 8, REBUILDS = 3;
+/** A failure that passes (RPC, a signed simulation not answered): nothing was sent, the same step can be rebuilt later. */
+const temporary = (e: MimirError) => e.retry === "later" && e.code !== "UNPRICEABLE" && e.code !== "INSUFFICIENT_SOL" && e.code !== "PENDING";
+const paused = (e: MimirError) => new MimirError("PENDING", `the session's run paused on a temporary failure (${e.message})`, "later", { cause: e });
 /** The session's own landed purchases, from strict evidence at one finalized fence: every recorded buy finalized or expired, and (with a tariff) a finalized COLA balance covering it.
  * Short, stale, malformed or unresolved evidence throws (keep): never an empty reuse list that would buy again. */
 async function landedBuys(rpc: Rpc, rec: SessionRecord, tariff?: bigint) {
@@ -601,7 +611,7 @@ async function replanFailed(host: SessionHost, rpc: Rpc, rec: SessionRecord, e: 
     if (own) { rec.feed = own; await host.store.put(rec); throw Object.assign(new MimirError("PENDING", `the session's own feed ${own} exists: resume finishes it`, "later"), { own: true }); }
   }
   if (err.retry === "never" || err.retry === "now") return refund(host, rpc, rec, err);
-  throw err;
+  throw temporary(err) ? paused(err) : err;
 }
 
 async function refund(host: SessionHost, rpc: Rpc, rec: SessionRecord, cause: unknown): Promise<never> {

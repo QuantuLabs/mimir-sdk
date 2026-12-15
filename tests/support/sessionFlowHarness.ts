@@ -105,7 +105,7 @@ export const s = {
   died: undefined as SessionRecord | undefined,
   evil: undefined as string | undefined,
   unpriceable: 0,
-  unpriceableRetry: "never" as "never" | "later",
+  unpriceableRetry: "never" as "never" | "later" | "now",
   unpricedProofFlags: undefined as number | undefined,
 };
 

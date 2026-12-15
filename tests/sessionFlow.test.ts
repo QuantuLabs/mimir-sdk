@@ -1176,4 +1176,36 @@ for (const [kind, stale, landedKinds, code] of [["create+price", 1, ["buy-cola",
   assert.deepEqual((await store.get(await sessionOf()))?.outcome?.cause, e?.cause);
   for (const r of await store.list()) await store.delete(r.address);
 }
+// The session alone owns its three rebuilds: an UNPRICEABLE that answers `now` is one of them, never a pool wait; then the session refunds.
+{
+  reset(); s.unpriceable = 99; s.unpriceableRetry = "now";
+  const seen: Ev[] = [];
+  const e = await startSession(fast({ onStep: async (x: Ev) => { seen.push(x); } }), "feed", { mint: "M" }).catch((x) => x);
+  s.unpriceable = 0; s.unpriceableRetry = "never";
+  assert.deepEqual([e.code, e.cause?.code, seen.filter((x) => x.state === "waiting").length, seen.filter((x) => x.kind === "create+price" && x.state === "prepared").length, s.landed],
+    ["SESSION_REFUNDED", "UNPRICEABLE", 0, 4, ["buy-cola", "return"]]);
+  for (const r of await store.list()) await store.delete(r.address);
+}
+// A temporary failure after the buy (the signed simulation not answered; nothing sent) is rebuilt after a pause within the same three;
+// past them the run stops PENDING with its session, which keeps its SOL and bought COLA, and resumeSessions() finishes it.
+for (const times of [1, 99]) {
+  reset();
+  let left = times;
+  const base = fast() as unknown as { create: (...a: unknown[]) => Promise<unknown> };
+  const flaky = { ...base, create: (rec: unknown, plan: unknown, sign: (step: { kind: string }) => Promise<Uint8Array>, onStep: unknown, after: unknown) =>
+    base.create(rec, plan, async (step: { kind: string }) => {
+      const wire = await sign(step);
+      if (step.kind === "create+price" && left-- > 0) throw new MimirError("RPC", "create+price: signed simulation unavailable. This step was not sent.", "later");
+      return wire;
+    }, onStep, after) };
+  const e = await startSession(flaky as never, "feed", { mint: "M" }).then(() => null, (x: MimirError & { session?: string }) => x);
+  const S = await sessionOf();
+  if (times === 1) assert.deepEqual([e, s.landed], [null, ["buy-cola", "create+price", "transfer", "return"]]);
+  else {
+    assert.deepEqual([e?.code, e?.retry, e?.session, s.landed, !!(await store.get(S))?.done, tokensOf(S) > 0, left], ["PENDING", "later", S, ["buy-cola"], false, true, 95]);
+    await resumeSessions(fast());
+    assert.deepEqual([s.landed, s.chain.has(S), tokensOf(S)], [["buy-cola", "create+price", "transfer", "return"], false, 0]);
+  }
+  for (const r of await store.list()) await store.delete(r.address);
+}
 console.log("sessionFlow ok");
