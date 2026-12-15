@@ -44,7 +44,7 @@ All fees are set on chain by the protocol admin and read at each creation, so th
 | `mint` | The token mint to price (required) |
 | `ticker` | Your own ticker instead of the automatic one |
 | `quote` | `"USDC"` or `"SOL"`: only use pools with that quote. With `pools`, the quote of those pools (default `"USDC"`). Without, USDC pools unless the SOL pools score at least 5 higher. |
-| `pools` | Your own pool addresses; each must hold the mint (else `NOT_FOUND`). Pools whose CREATE does not fit one transaction are refused with `INVALID_INPUT`, which says how many of the first ones fit. Default: the SDK's pick, the best-scoring set whose CREATE fits. |
+| `pools` | Your own pool addresses; each must hold the mint (else `NOT_FOUND`). Pools whose CREATE does not fit one transaction are refused with `INVALID_INPUT`, which gives the size, the limit and the pool to remove first; a listed pool that cannot price is named with its reason (`INVALID_INPUT`, or `NO_POOL` when none can). Default: the SDK's pick, the best-scoring set whose CREATE fits. |
 | `recipe` | Override the pricing recipe, one for all pools or one per pool |
 | `require` | `"market-grade"` or `{ minScore }`: refuse a weaker pool set (`NO_POOL`) |
 | `variant` | `"new"`: create another feed even if the token has one |
