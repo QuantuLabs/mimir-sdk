@@ -11,7 +11,7 @@ import { MimirError, DEFAULT_RPC, decodePrice, type MimirErrorCode, type Price }
 import { refreshInstructions } from '../easy/refresh.js';
 import { base64, fromBase64 } from '../beta/bytes.js';
 import { MimirBetaCollateralRequiredError, MimirBetaError, mimirBetaSimulationFailure } from '../beta/errors.js';
-import { MIMIR_ERROR_NAMES } from '../errors.js';
+import { MIMIR_ERROR_NAMES } from '../errorNames.js';
 import { retryOfProgramCode } from '../easy/error.js';
 import { compileMimirBetaTransactionV1, admitMimirBetaWalletSignedTransactionV1, partiallySignMimirBetaTransactionV1 } from '../beta/transactionV1.js';
 import { createMimirBetaStageReceipt, type MimirBetaExpectedWrite, type MimirBetaPreparedStep, type MimirBetaUnsignedTransaction } from '../beta/review.js';

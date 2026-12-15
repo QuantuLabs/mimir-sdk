@@ -567,7 +567,7 @@ const token2022LivePool: MimirBetaEligiblePool = {
   minLiquidityNative: token2022LiveCandidate.minLiquidityNative, minDepthTo50BpsNative: token2022LiveCandidate.minDepthTo50BpsNative,
   observedSlot: 100n, validThroughSlot: 300n, evidenceHash: "c".repeat(64), creation: token2022LiveCreation,
 };
-const token2022LiveFacts = token2022LiveCreation.staticAccounts.map(({ address }) => {
+const token2022LiveFacts = [...token2022LiveCreation.staticAccounts.map(({ address }) => address), token2022LiveInput.pair.quoteMint].map((address) => {
   const account = token2022LiveInput.accounts.find((row) => row.address === address)!;
   return { address, owner: account.owner, executable: account.executable };
 });

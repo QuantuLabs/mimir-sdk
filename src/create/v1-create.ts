@@ -34,7 +34,7 @@ import { CREATE_COMPUTE_UNIT_LIMIT, classicLiveGap, liveGapRefusal, mediaMemoIns
 import { decodeMimirBetaTicker } from '../beta/abi.js';
 import { MIMIR_PARAM_BOUNDS } from '../beta/params.js';
 import { MIMIR_BETA_SYSTEM_PROGRAM_ID } from '../beta/deployment.js';
-import { MIMIR_ERROR_NAMES } from '../errors.js';
+import { MIMIR_ERROR_NAMES } from '../errorNames.js';
 import { encodeMimirFusedRefreshData, MIMIR_INSTRUCTIONS_SYSVAR_ID } from '../beta/compositeExecution.js';
 import type { mimirV1RowVectors } from '../v1/refresh.js';
 
