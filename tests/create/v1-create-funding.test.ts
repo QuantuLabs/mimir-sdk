@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { gunzipSync } from 'node:zlib';
 import { getAddressDecoder, getAddressEncoder, type Address } from '@solana/kit';
@@ -726,7 +726,11 @@ test('first-price caps reach the actual facade plans and reserve before any purc
   await assert.rejects(feed(), { code: 'WRONG_OWNER' });
 });
 
-test('an index plan through the real journey and gate: a conditioned component is refused by address, a missing verdict is a named warning, each paid step uses the latest verdict', async (t) => {
+/**
+ * Two existing components behind the real journey, gate and facade (imported as `facade.ts?<query>`): `sim.answer(account, wire)` replaces a
+ * simulation's value, else the fresh gate answers; `purchase` stands at the COLA purchase boundary.
+ */
+async function indexCase(t: TestContext, query: string, purchase = async (): Promise<unknown> => { throw new Error('purchase boundary'); }) {
   const { store } = await classicCase(23);
   const ids = [addr(60), addr(61)];
   for (const id of ids) await classicAt(store, id);
@@ -737,28 +741,33 @@ test('an index plan through the real journey and gate: a conditioned component i
     MIMIR_MAINNET_DEPLOYMENT: { ...Policy.MIMIR_MAINNET_DEPLOYMENT, mimirProgramId: programId } } });
   t.mock.module(new URL('../../src/v1/refresh.ts', import.meta.url).href, { namedExports: { ...await import('../../src/v1/refresh.js'),
     mimirV1RowVectors: async (_c: unknown, rows: never) => rowVectors(rows) } });
-  t.mock.module(new URL('../../src/create/collateral-purchase.ts', import.meta.url).href, { namedExports: {
-    prepareCollateralPurchase: async () => { throw new Error('purchase boundary'); } } });
+  t.mock.module(new URL('../../src/create/collateral-purchase.ts', import.meta.url).href, { namedExports: { prepareCollateralPurchase: purchase } });
   t.mock.method(globalThis, 'fetch', async (_url: unknown, init: { body: string }) => {
     const { id, method, params } = JSON.parse(init.body);
     const result = await (rpc as Record<string, (...a: unknown[]) => { send: () => Promise<unknown> }>)[method]!(...params).send();
     return new Response(JSON.stringify({ jsonrpc: '2.0', id, result }, (_, v) => typeof v === 'bigint' ? Number(v) : v), { headers: { 'content-type': 'application/json' } });
   });
-  // The index's own first-price simulation answers `index`; each component's goes to the fresh gate.
-  let index: (composite: Address) => object = () => ({});
+  const sim: { answer: (account: Address | undefined, wire: string) => object | undefined } = { answer: () => undefined };
   const gate = rpc.simulateTransaction;
   rpc.simulateTransaction = ((wire: string, c?: { accounts?: { addresses: readonly Address[] } }) => {
-    const at = c?.accounts?.addresses[0];
-    return at && !feeds.includes(at) ? { send: async () => ({ context: { slot: 1525n }, value: { err: null, logs: [], ...index(at) } }) } : gate(wire, c as never);
+    const value = sim.answer(c?.accounts?.addresses[0], wire);
+    return value ? { send: async () => ({ context: { slot: 1525n }, value: { err: null, logs: [], ...value } }) } : gate(wire, c as never);
   }) as never;
+  const facade = await import(new URL(`../../src/create/facade.ts?${query}`, import.meta.url).href) as typeof import('../../src/create/facade.js');
+  return { feeds, sim, facade, plan: () => facade.planComposite({ payer, quote: 'USDC', rpc: 'http://127.0.0.1:1', ticker: 'PAIR', components: ids.map((feed) => ({ feed, quantity: '1' })) }) };
+}
+
+test('an index plan through the real journey and gate: a conditioned component is refused by address, a missing verdict is a named warning, each paid step uses the latest verdict', async (t) => {
+  const { feeds, sim, facade: { prepareComposite }, plan } = await indexCase(t, 'gate');
+  // The index's own first-price simulation answers `index`; each component's goes to the fresh gate.
+  let index: (composite: Address) => object = () => ({});
+  sim.answer = (at) => at && !feeds.includes(at) ? index(at) : undefined;
   const X = await import('../../src/v1/layout/composite.js');
   const conditioned = (rows: number) => (composite: Address) => {
     const b = firstPriceComposite(composite);
     b[X.CSP_STATUS] = 1; new DataView(b.buffer).setUint16(X.CSP_CONDITIONS, 1, true); b[X.CSP_CONDITIONED_ROWS] = rows;
     return { accounts: [{ data: [Buffer.from(b).toString('base64'), 'base64'] }] };
   };
-  const { planComposite, prepareComposite } = await import(new URL('../../src/create/facade.ts?gate', import.meta.url).href) as typeof import('../../src/create/facade.js');
-  const plan = () => planComposite({ payer, quote: 'USDC', rpc: 'http://127.0.0.1:1', ticker: 'PAIR', components: ids.map((feed) => ({ feed, quantity: '1' })) });
   const refused = (e: { code?: string; retry?: string; message: string; components?: string[] }) => [e.code, e.retry, /: pool paused\. Choose other components\. Nothing was sent\.$/.test(e.message), e.components];
   // Each conditioned row is refused by its own component's address, through the facade's error.
   const named: string[][] = [];
@@ -787,44 +796,35 @@ test('an index plan through the real journey and gate: a conditioned component i
 });
 
 test('a component refresh the program refuses, read through the Kit decoder (each number a bigint), fails as that refresh with its program retry, never as a CREATE', async (t) => {
-  const { store } = await classicCase(23);
-  const ids = [addr(60), addr(61)];
-  for (const id of ids) await classicAt(store, id);
-  const feeds = await Promise.all(ids.map(async (id) => (await V1.findMimirV1ClassicFeedPda(programId, id))[0] as string));
-  const { rpc } = await chain(store, 10_000n);
-  const Policy = await import('../../src/create/policy.js');
-  t.mock.module(new URL('../../src/create/policy.ts', import.meta.url).href, { namedExports: { ...Policy, MIMIR_MAINNET_COLLATERAL_MINT: cola,
-    MIMIR_MAINNET_DEPLOYMENT: { ...Policy.MIMIR_MAINNET_DEPLOYMENT, mimirProgramId: programId } } });
-  t.mock.module(new URL('../../src/v1/refresh.ts', import.meta.url).href, { namedExports: { ...await import('../../src/v1/refresh.js'),
-    mimirV1RowVectors: async (_c: unknown, rows: never) => rowVectors(rows) } });
-  t.mock.module(new URL('../../src/create/collateral-purchase.ts', import.meta.url).href, { namedExports: {
-    prepareCollateralPurchase: async () => { throw new Error('purchase boundary'); } } });
-  t.mock.method(globalThis, 'fetch', async (_url: unknown, init: { body: string }) => {
-    const { id, method, params } = JSON.parse(init.body);
-    const result = await (rpc as Record<string, (...a: unknown[]) => { send: () => Promise<unknown> }>)[method]!(...params).send();
-    return new Response(JSON.stringify({ jsonrpc: '2.0', id, result }, (_, v) => typeof v === 'bigint' ? Number(v) : v), { headers: { 'content-type': 'application/json' } });
-  });
+  const { feeds, sim, plan } = await indexCase(t, 'codes');
   // The first component's own refresh is its transaction's last instruction and fails with `custom`; the index's own simulation gives no account.
   let custom = 0;
-  const gate = rpc.simulateTransaction;
-  rpc.simulateTransaction = ((wire: string, c?: { accounts?: { addresses: readonly Address[] } }) => {
-    const at = c?.accounts?.addresses[0];
-    if (at === feeds[0]) {
-      const last = getCompiledTransactionMessageDecoder().decode(Buffer.from(wire, 'base64')).instructionHeaders.length - 1;
-      return { send: async () => ({ context: { slot: 1525n }, value: { err: { InstructionError: [last, { Custom: custom }] }, logs: [] } }) };
-    }
-    return at && !feeds.includes(at) ? { send: async () => ({ context: { slot: 1525n }, value: { err: null, logs: [], accounts: [null] } }) } : gate(wire, c as never);
-  }) as never;
-  const { planComposite } = await import(new URL('../../src/create/facade.ts?codes', import.meta.url).href) as typeof import('../../src/create/facade.js');
+  sim.answer = (at, wire) => at === feeds[0] ? { err: { InstructionError: [getCompiledTransactionMessageDecoder().decode(Buffer.from(wire, 'base64')).instructionHeaders.length - 1, { Custom: custom }] } }
+    : at && !feeds.includes(at) ? { accounts: [null] } : undefined;
   const got = [];
   for (const code of [15, 35, 46, 93, 10]) {
     custom = code;
-    const e = await planComposite({ payer, quote: 'USDC', rpc: 'http://127.0.0.1:1', ticker: 'PAIR', components: ids.map((feed) => ({ feed, quantity: '1' })) })
-      .then((p) => ({ steps: p.steps.map((s) => s.kind), warnings: p.warnings }), (x) => x);
+    const e = await plan().then((p) => ({ steps: p.steps.map((s) => s.kind), warnings: p.warnings }), (x) => x);
     got.push([e.code, e.retry, e.components, /its CREATE fails/.test(`${e.message} ${e.warnings}`)]);
   }
   assert.deepEqual(got, [['UNPRICEABLE', 'now'], ['UNPRICEABLE', 'never'], ['UNPRICEABLE', 'now'], ['UNPRICEABLE', 'later'], ['UNPRICEABLE', 'never']]
     .map(([code, retry]) => [code, retry, [feeds[0]], false]));
+});
+
+test('an index whose CREATE and first price fit one transaction but exceed its compute is planned as CREATE, then its first price; a missing verdict keeps them together', async (t) => {
+  const { feeds, sim, plan } = await indexCase(t, 'compute');
+  let index: (composite: Address) => object = () => ({ err: { InstructionError: [1, 'ComputationalBudgetExceeded'] } });
+  sim.answer = (at) => at && !feeds.includes(at) ? index(at) : undefined;
+  const shape = (p: Awaited<ReturnType<typeof plan>>) => [p.accounts?.mode, p.prompts, p.steps.map((s) => s.kind), p.totalLamports,
+    p.warnings.some((w) => w.startsWith('first price not checked'))];
+  const split = await plan();
+  index = (at) => ({ accounts: [{ data: [Buffer.from(firstPriceComposite(at)).toString('base64'), 'base64'] }] });
+  const priced = await plan();
+  index = () => ({ accounts: [null] });
+  const blind = await plan();
+  assert.deepEqual([shape(split), shape(priced), shape(blind)], [['split', 3, ['buy-cola', 'create', 'first-price'], priced.totalLamports, false],
+    ['single', 2, ['buy-cola', 'create+price'], priced.totalLamports, false], ['single', 2, ['buy-cola', 'create+price'], priced.totalLamports, true]]);
+  assert.equal(split.steps[1]!.costLamports + split.steps[2]!.costLamports, priced.steps[1]!.costLamports);
 });
 
 it('S3 the facade plan reads its tariff from the AdminConfig account, and the split starts on that full-purchase plan', async () => {

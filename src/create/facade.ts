@@ -929,13 +929,15 @@ async function planCompositeRaw(args: CompositeArgs): Promise<CompositePlan> {
     const root = facts.root ?? fail('PLAN_STALE', `${args.ticker}: no composite root`);
     const steps = indexSteps(debitOf(await exactFee(c.rpc, next.transaction), next, args.payer), next.review.firstPrice ? 0n : firstPrice, !!next.review.firstPrice);
     return plan(root.feed, root.feedId, steps, maxRefreshFeeLamports,
-      facts.fundingCosts?.protocolFeeLamports ?? 0n, [...unverified(facts.unchecked), ...next.review.firstPrice ? [] : [FIRST_PRICE_ESTIMATE]], NO_TARIFF, accounts);
+      facts.fundingCosts?.protocolFeeLamports ?? 0n, [...unverified(facts.unchecked), ...next.review.firstPrice ? [] : [FIRST_PRICE_ESTIMATE]], NO_TARIFF,
+      next.review.firstPrice ? accounts : { ...accounts, mode: 'split' });
   }
   const root = facts.compositeJourney?.root ?? fail('PLAN_STALE', `${args.ticker}: no composite root in the funding facts`);
-  const ataRent = facts.accountMissing ? await readRentExemptLamports(c.rpc as never, 165n) : 0n;
+  const ataRent = facts.accountMissing ? await readRentExemptLamports(c.rpc as never, 165n) : 0n, merged = accounts.mode === 'single' && !facts.splitFirstPrice;
   return plan(root.feed, root.feedId, [{ kind: 'buy-cola', costLamports: networkFee(49_000) + ataRent },
-    ...indexSteps(facts.fundingCosts?.totalLamports ?? 0n, firstPrice, accounts.mode === 'single')], maxRefreshFeeLamports,
-    facts.fundingCosts?.protocolFeeLamports ?? 0n, [...unverified(facts.unchecked), 'totalLamports excludes the ticker tariff (tariffCola); the buy-cola review shows its SOL amount', FIRST_PRICE_ESTIMATE], tariffOf(facts), accounts);
+    ...indexSteps(facts.fundingCosts?.totalLamports ?? 0n, firstPrice, merged)], maxRefreshFeeLamports,
+    facts.fundingCosts?.protocolFeeLamports ?? 0n, [...unverified(facts.unchecked), 'totalLamports excludes the ticker tariff (tariffCola); the buy-cola review shows its SOL amount', FIRST_PRICE_ESTIMATE], tariffOf(facts),
+    merged ? accounts : { ...accounts, mode: 'split' });
 }
 
 /** The child groups an index refreshes before its first price, its snapshot children in row order (ascending feed id) with the index refresh, as executed. */

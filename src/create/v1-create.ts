@@ -156,8 +156,8 @@ async function reviewed(deps: V1CreationDependencies, a: Readonly<{ kind: 'class
 
 /** The created feed's first tag 89 / 87, built from the definition, and the row count its compute reserve covers. */
 type FirstPrice = Readonly<{ instruction: MimirBetaInstruction; rows: number }>;
-/** A first-price gate's outcome: the refresh to merge into CREATE, if any, and why no simulation gave a verdict, when none did. */
-type Gated = Partial<FirstPrice> & Readonly<{ unchecked?: string }>;
+/** A first-price gate's outcome: the refresh to merge into CREATE, if any, `split` when the pair exceeds one transaction, and why no simulation gave a verdict, when none did. */
+type Gated = Partial<FirstPrice> & Readonly<{ unchecked?: string; split?: true }>;
 type FirstPriceCost = Readonly<{ maxRefreshFeeLamports: bigint; refreshRows: number }>;
 
 type FundingStep = Readonly<{ core: readonly MimirBetaInstruction[]; specs: readonly Spec[]; protocolFeeLamports: bigint }>;
@@ -803,7 +803,7 @@ async function compositeFirstPriceGate(deps: V1CreationDependencies, args: Prepa
       if (bytes && bytes !== 'split' && bytes.unchecked === PAYER_WITHOUT_SOL) return { unchecked: `${args.ticker}: ${bytes.unchecked}` };
       const own = !bytes ? `${args.ticker}: its own first price is simulated once its new components exist` : bytes === 'split' ? '' : `${args.ticker}: ${bytes.unchecked}`;
       const unchecked = [own, await existing()].filter(Boolean).join('; ');
-      return unchecked ? { unchecked } : {};
+      return { ...(unchecked ? { unchecked } : {}), ...(bytes === 'split' ? { split: true as const } : {}) };
     }
     const after = decodeV1CompositeFeed(bytes, a.composite), s = after.snapshot;
     if (s.status === 0 && s.priceState === 0 && s.conditions === 0 && s.conditionedRows === 0 && s.priceMantissa > 0n) return { instruction: refresh, rows: vectors.length };
@@ -1348,11 +1348,11 @@ export async function prepareV1CompositeFeedJourney(deps: V1CreationDependencies
         stepIds: ['composite:activate' as const], fusedComposite: undefined as never },
       packets: ids.map((operationId) => ({ operationId, stepId: operationId === 'root' ? 'composite:activate' as const : 'classic:activate' as const,
         bytes: 0, accounts: 0, instructions: 0, signatures: 0 })) };
-    const verdicts: string[] = [];
-    for (const gate of gates) verdicts.push((await gate()).unchecked ?? '');
-    unchecked = verdicts.filter(Boolean).join('; ') || undefined;
+    const verdicts: Gated[] = [];
+    for (const gate of gates) verdicts.push(await gate());
+    unchecked = verdicts.map((v) => v.unchecked).filter(Boolean).join('; ') || undefined;
     remainingCosts = await requireFunding(coherence?.dependencies ?? deps, input, { draftHash: intent.draftHash, compositeJourney: preview, ...firstPriceCost,
-      ...(unchecked ? { unchecked } : {}) }, steps, fundingSlot, coherence, rootTolerance);
+      ...(unchecked ? { unchecked } : {}), ...(verdicts.some((v) => v.split) ? { splitFirstPrice: true } : {}) }, steps, fundingSlot, coherence, rootTolerance);
   }
   if (action === 'review-next-step' && pending.length) {
     const { i, variant, receipts, retry } = pending[0]!;
