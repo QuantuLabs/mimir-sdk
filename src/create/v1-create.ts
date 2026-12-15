@@ -531,7 +531,7 @@ async function lending(deps: V1CreationDependencies, authority: Address, lend: L
  * CREATE + its first refresh in one unsigned simulation (one RPC call); returns the post-state of `target`. With `deps.simulation`, its
  * payer pays the fee and first sends the lamports to the authority. When CREATE fails before the refresh and `lend` burns COLA, the
  * simulation runs again with that COLA lent (`lending`), from the next holder while the loan itself fails. No verdict gives `unchecked`
- * (why, in words); a pair too large or out of compute for one transaction gives `'split'`, and only with SOL or COLA lent, `unchecked`.
+ * (why, in words); a pair out of compute for one transaction gives `'split'`, and so does one too large, except with SOL or COLA lent (`unchecked`).
  */
 async function simulateFirstPrice(deps: V1CreationDependencies, ticker: string, authority: Address, core: readonly MimirBetaInstruction[],
   refresh: MimirBetaInstruction, rowCount: number, target: Address, lend?: Lend): Promise<Uint8Array | 'split' | Readonly<{ unchecked: string }>> {
@@ -543,7 +543,7 @@ async function simulateFirstPrice(deps: V1CreationDependencies, ticker: string, 
     const units = CREATE_COMPUTE_UNIT_LIMIT + mimirV1RefreshComputeUnitLimit(rowCount) + (pre.length ? LEND_COMPUTE_UNITS : 0) + (lender ? FUND_COMPUTE_UNITS : 0);
     const cu = mimirComputeUnitLimitInstruction(Math.min(1_400_000, units)), tx = await compile(lender?.payer ?? authority, [cu, ...funding, ...pre, ...core, refresh]);
     if (!tx && lender && !pre.length && await compile(authority, [cu, ...core, refresh])) return { unchecked: `with its fee paid by ${lender.payer}, its simulation is too large` };
-    if (!tx) return 'split' as const;
+    if (!tx) return pre.length ? { unchecked: 'with COLA lent, its simulation is too large', loan: true } : 'split' as const;
     const { value } = await (deps.rpc as unknown as SimulationRpc).simulateTransaction(btoa(String.fromCharCode(...tx.serializedTransaction)), { commitment: 'confirmed',
       encoding: 'base64', sigVerify: false, replaceRecentBlockhash: true, accounts: { encoding: 'base64', addresses: [target] } }).send();
     const failed = (value.err as { InstructionError?: readonly [unknown, unknown] } | null)?.InstructionError;
@@ -570,8 +570,7 @@ async function simulateFirstPrice(deps: V1CreationDependencies, ticker: string, 
   let why = '';
   for (const pre of loans) {
     const lent = await run(pre);
-    if (lent instanceof Uint8Array) return lent;
-    if (lent === 'split') return { unchecked: `${out.unchecked}; with COLA lent, its simulation is too large` };
+    if (lent instanceof Uint8Array || lent === 'split') return lent;
     if (!('loan' in lent)) return lent;
     why = lent.unchecked;
   }

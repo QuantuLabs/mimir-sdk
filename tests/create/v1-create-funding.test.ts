@@ -730,12 +730,12 @@ test('first-price caps reach the actual facade plans and reserve before any purc
  * Two existing components behind the real journey, gate and facade (imported as `facade.ts?<query>`): `sim.answer(account, wire)` replaces a
  * simulation's value, else the fresh gate answers; `purchase` stands at the COLA purchase boundary.
  */
-async function indexCase(t: TestContext, query: string, purchase = async (): Promise<unknown> => { throw new Error('purchase boundary'); }) {
+async function indexCase(t: TestContext, query: string, purchase = async (): Promise<unknown> => { throw new Error('purchase boundary'); }, balance: bigint | null = 10_000n) {
   const { store } = await classicCase(23);
   const ids = [addr(60), addr(61)];
   for (const id of ids) await classicAt(store, id);
   const feeds = await Promise.all(ids.map(async (id) => (await V1.findMimirV1ClassicFeedPda(programId, id))[0] as string));
-  const { rpc } = await chain(store, 10_000n);
+  const { rpc } = await chain(store, balance);
   const Policy = await import('../../src/create/policy.js');
   t.mock.module(new URL('../../src/create/policy.ts', import.meta.url).href, { namedExports: { ...Policy, MIMIR_MAINNET_COLLATERAL_MINT: cola,
     MIMIR_MAINNET_DEPLOYMENT: { ...Policy.MIMIR_MAINNET_DEPLOYMENT, mimirProgramId: programId } } });
@@ -754,7 +754,7 @@ async function indexCase(t: TestContext, query: string, purchase = async (): Pro
     return value ? { send: async () => ({ context: { slot: 1525n }, value: { err: null, logs: [], ...value } }) } : gate(wire, c as never);
   }) as never;
   const facade = await import(new URL(`../../src/create/facade.ts?${query}`, import.meta.url).href) as typeof import('../../src/create/facade.js');
-  return { feeds, sim, facade, plan: () => facade.planComposite({ payer, quote: 'USDC', rpc: 'http://127.0.0.1:1', ticker: 'PAIR', components: ids.map((feed) => ({ feed, quantity: '1' })) }) };
+  return { feeds, sim, facade, store, rpc, plan: () => facade.planComposite({ payer, quote: 'USDC', rpc: 'http://127.0.0.1:1', ticker: 'PAIR', components: ids.map((feed) => ({ feed, quantity: '1' })) }) };
 }
 
 test('an index plan through the real journey and gate: a conditioned component is refused by address, a missing verdict is a named warning, each paid step uses the latest verdict', async (t) => {
@@ -826,6 +826,24 @@ test('an index whose CREATE and first price fit one transaction but exceed its c
   assert.deepEqual([shape(split), shape(priced), shape(blind)], [['split', 3, ['buy-cola', 'create', 'first-price'], priced.totalLamports, false],
     ['single', 2, ['buy-cola', 'create+price'], priced.totalLamports, false], ['single', 2, ['buy-cola', 'create+price'], priced.totalLamports, true]]);
   assert.equal(split.steps[1]!.costLamports + split.steps[2]!.costLamports, priced.steps[1]!.costLamports);
+});
+
+test('a payer without COLA whose index CREATE and first price exceed compute only once COLA is lent is planned as CREATE, then its first price, with no warning', async (t) => {
+  const { feeds, sim, store, rpc, plan } = await indexCase(t, 'lent-compute', undefined, null);
+  // A plain wallet's COLA account lends the tariff to the simulation; without it CREATE fails at its burn, as on chain.
+  const holder = addr(77), account = new Uint8Array(165);
+  account.set(getAddressEncoder().encode(cola)); account.set(getAddressEncoder().encode(addr(78)), 32); new DataView(account.buffer).setBigUint64(64, 10n ** 15n, true); account[108] = 1;
+  store.set(holder, { owner: TOKEN, executable: false, data: account }); store.set(addr(78), { owner: '11111111111111111111111111111111' as Address, executable: false, data: new Uint8Array(0) });
+  (rpc as Record<string, unknown>).getTokenLargestAccounts = () => ({ send: async () => ({ context: { slot: 1525n }, value: [{ address: holder, amount: '1', decimals: 6, uiAmount: 0 }] }) });
+  const lent: boolean[] = [];
+  sim.answer = (at, wire) => {
+    if (!at || feeds.includes(at)) return undefined;
+    lent.push(Buffer.from(wire, 'base64').includes(Buffer.from(getAddressEncoder().encode(holder))));
+    return { err: { InstructionError: lent.at(-1) ? [3, 'ComputationalBudgetExceeded'] : [0, { Custom: 1 }] } };
+  };
+  const p = await plan();
+  assert.deepEqual([p.accounts?.mode, p.prompts, p.steps.map((s) => s.kind), p.warnings.filter((w) => w.startsWith('first price not checked')), lent],
+    ['split', 3, ['buy-cola', 'create', 'first-price'], [], [false, true]]);
 });
 
 test('the paid step shows its own recheck in place of the plan verdict, both ways, through the real journey and gate', async (t) => {
