@@ -813,18 +813,19 @@ it('a snapshot child with an Orca row is refused when its creator-asserted decim
   await expect(draftV1Composite(deps(rpc), input as never)).rejects.toThrow('it cannot enter an index');
 });
 
-/** A mode-7 index MIXED over a two-row Classic (feeds[0]) and the one-row CLMM native-bounded `sol_usdc_clmm` Classic, embedded (feeds[1]). */
-async function mixedIndex() {
+/** A mode-7 index MIXED over a two-row Classic (feeds[0]) and the one-row CLMM native-bounded `sol_usdc_clmm` Classic (or `oneRow`, its bytes `edit`ed), embedded (feeds[1]). */
+async function mixedIndex(oneRow = 'sol_usdc_clmm', edit: (bytes: Uint8Array) => void = () => {}) {
   const load = (name: string) => JSON.parse(readFileSync(`tests/fixtures/v1Refresh/${name}.json`, 'utf8'));
-  const two = load('usdc_2src_clmm_orca'), one = load('sol_usdc_clmm');
+  const two = load('usdc_2src_clmm_orca'), one = load(oneRow);
   const bytesOf = (f: { accounts: Record<string, { data: string }>; request: { feed: string } }) => Uint8Array.from(Buffer.from(f.accounts[f.request.feed]!.data, 'base64'));
-  const store = new Map<Address, Acc>(Object.entries(one.accounts as Record<string, { owner: string; data: string }>).map(([a, x]) =>
+  const store = new Map<Address, Acc>(Object.entries({ ...two.accounts, ...one.accounts } as Record<string, { owner: string; data: string }>).map(([a, x]) =>
     [a as Address, { owner: x.owner as Address, executable: false, data: Uint8Array.from(Buffer.from(x.data, 'base64')) }]));
   const quoteMint = V1.mimirV1ClassicPublishedQuote(bytesOf(two)), ids = [addr(85), addr(86)], feeds: Address[] = [];
   expect(V1.mimirV1ClassicPublishedQuote(bytesOf(one))).toBe(quoteMint);
   for (const [k, id] of ids.entries()) {
     const [feed] = await V1.findMimirV1ClassicFeedPda(programId, id), bytes = bytesOf(k ? one : two);
     bytes.set(getAddressEncoder().encode(feed), 48); bytes.set(getAddressEncoder().encode(id), 16);
+    if (k) edit(bytes);
     store.set(feed, { owner: programId, executable: false, data: bytes }); feeds.push(feed);
   }
   const rpc = await chain(store);
@@ -921,6 +922,67 @@ it('a USDC mixed index with a SOL-quoted component judges the SOL/USDC converter
   const wide = firstPriceFeed(solFeed);
   new DataView(wide.buffer).setUint16(V1.V1Layout.OFFSET_CONFIDENCE_BPS, d.policy.maxComponentConfidenceBps + 1, true);
   for (const b of [firstPriceFeed(solFeed, 0n, 1), wide]) { answer(b); expect(await verdict()).toEqual([true, [solFeed]]); }
+});
+
+it('a one-row sampled feed embedded in a new index is refused before payment by address and in words: the index starts its sampled history empty', async () => {
+  const L = V1.V1Layout, at = L.CLASSIC_ROWS + L.ROW_DESCRIPTOR;
+  const { feeds, simulate } = await mixedIndex('usdc_ammv4_sampled', (b) => { b[at + L.D_MODE] = L.MODE_SAMPLED_INTERVAL; b[at + L.D_TEMPORAL_KIND] = L.TEMPORAL_MTP4_SAMPLED; });
+  const got = await simulate().then((g) => g ?? 'priced', (e: Error & { components?: string[] }) => [e.message.replace(/^\S+: /, ''), e.components]);
+  expect(got).toEqual(['its pool is read as a sampled interval, which starts empty in a new index and needs at least 2 minutes of samples before a price, so MIXED would get no '
+    + 'first price. Choose other components. Nothing was sent.', [feeds[1]]]);
+});
+
+it('an embedded row whose pool ring was never priced names the condition its stamp holds', async () => {
+  const { feeds, simulate, answer } = await mixedIndex();
+  const blank = firstPriceFeed(feeds[1]!), at = V1.decodeV1ClassicFeed(blank).rows[0]!.ring.byteOffset;
+  blank.fill(0, at, at + 544); blank[at + 108] = 1; blank[at + 110] = 1;
+  answer(feeds[1]!, { err: null, logs: [], accounts: [{ data: [Buffer.from(blank).toString('base64'), 'base64'] }] });
+  expect(await simulate().then(() => 'priced', (e: Error & { components?: string[] }) => [e.message.replace(/^\S+: /, ''), e.components]))
+    .toEqual(['pool paused, so MIXED would get no first price. Choose other components. Nothing was sent.', [feeds[1]]]);
+});
+
+/** A two-component index of one-row feeds, `edit`ed, whose own first price is too large to simulate: each component is judged alone. */
+async function splitIndex(quoteMint: Address, files: readonly string[], edit: (bytes: Uint8Array, i: number) => void = () => {}) {
+  const store = new Map<Address, Acc>(), feeds: Address[] = [];
+  for (const [i, file] of files.entries()) { const feed = await classicAt(store, file, addr(85 + i)); edit(store.get(feed)!.data, i); feeds.push(feed); }
+  const rpc = await chain(store);
+  await asTreasury(store);
+  const d = await draftV1Composite(deps(rpc), { authority: payer, ticker: 'PAIR', quoteMint, displayName: '', policy: compositePolicy,
+    components: files.map((_, i) => ({ feedId: addr(85 + i), quantityX64: 1n << 64n })) } as never);
+  expect(d.mode7).toBe(false);
+  const simulate = await d.gate(), r = rpc as unknown as { simulateTransaction: unknown };
+  const reply = (value: object) => ({ send: async () => ({ context: { slot: 9n }, value: { logs: [], ...value } }) });
+  /** The index's own simulation exceeds its compute; `feeds[1]`'s answers `value`. */
+  const answer = (value: object) => { r.simulateTransaction = (wire: string, c?: { accounts?: { addresses: readonly Address[] } }) => c?.accounts?.addresses[0] === d.composite
+    ? reply({ err: { InstructionError: [0, 'ComputationalBudgetExceeded'] } }) : c?.accounts?.addresses[0] === feeds[1] ? reply(value) : freshFirstPrice(wire, c); };
+  const outcome = (value: object) => (answer(value), simulate().then((g) => g, (e: Error & { retry?: string; components?: string[] }) => [e.message, e.retry ?? 'never', e.components]));
+  return { feeds, d, outcome };
+}
+
+it('an embedded SOL-quoted feed is not refused or retried for its own SOL conversion, which the index does not read: its failing refresh is named unchecked', async () => {
+  // Its own converter row is a CLMM mode-2 row, as the SOL feed's.
+  const L = V1.V1Layout, conv = L.CLASSIC_ROWS + L.SOURCE_ROW_LEN + L.CONVERTER_FIXED_LEN + L.ROW_DESCRIPTOR;
+  const { outcome } = await splitIndex(SOL, ['sol_quoted_cpmm_m0', 'sol_quoted_cpmm_m0'], (b) => { b[conv + L.D_MODE] = 2; b[conv + L.D_ADAPTER_TYPE] = 1; b[conv + L.D_ADAPTER_VERSION] = 0; });
+  const unchecked = (words: string) => ({ unchecked: `WIF: its first price fails (${words}) with its own SOL conversion, which PAIR does not read`, split: true });
+  expect([await outcome({ err: { InstructionError: [0, { Custom: 35 }] } }), await outcome({ err: { InstructionError: [0, { Custom: 15 }] } })])
+    .toEqual([unchecked('FeedConfigNotActive'), unchecked('StaleSourceActivity')]);
+});
+
+it('an embedded Raydium CPMM native row with a measured window is judged as its own feed publishes it, which the index reads: not fresh or over the index limits, it is refused', async () => {
+  const L = V1.V1Layout, at = L.CLASSIC_ROWS + L.ROW_DESCRIPTOR;
+  const { feeds, d, outcome } = await splitIndex(USDC_QUOTE_MINT, ['reference_usdc_cpmm_m0', 'reference_usdc_cpmm_m0'], (b, i) => { if (i) b[at + L.D_MODE] = L.MODE_NATIVE_BOUNDED; });
+  /** Its own publication, `edit`ed; its ring's window measured (flags 3) or not (1). */
+  const own = (edit: (b: Uint8Array) => void, flags = 3) => {
+    const b = firstPriceFeed(feeds[1]!);
+    b[V1.decodeV1ClassicFeed(b).rows[0]!.ring.byteOffset + L.RING_OFFSET_WINDOW_FLAGS] = flags; edit(b);
+    return { err: null, accounts: [{ data: [Buffer.from(b).toString('base64'), 'base64'] }] };
+  };
+  const limit = d.policy.maxComponentConfidenceBps, tail = ', so PAIR would get no first price. Choose other components. Nothing was sent.';
+  const notReady = (b: Uint8Array) => { b[L.OFFSET_STATUS] = 1; new DataView(b.buffer).setUint16(L.OFFSET_LB_CONDITIONS, 256, true); b[L.OFFSET_LB_SOURCES] = 1; };
+  const wide = (b: Uint8Array) => new DataView(b.buffer).setUint16(L.OFFSET_CONFIDENCE_BPS, limit + 1, true);
+  expect([await outcome(own(notReady)), await outcome(own(wide)), await outcome(own(() => {})), await outcome(own(notReady, 1))]).toEqual([
+    ['BONK: not ready, price history still building (retry in a few minutes)' + tail, 'never', [feeds[1]]],
+    [`BONK: its confidence ${limit + 1} bps is above the index limit ${limit} bps` + tail, 'never', [feeds[1]]], { split: true }, { split: true }]);
 });
 
 it('an index first price the program would not publish names each conditioned row, each row over the index limits and its SOL conversion, once each, by address and in words', async () => {

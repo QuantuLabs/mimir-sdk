@@ -733,29 +733,38 @@ type Verdict = Readonly<{ component: Address; refused?: string; cause?: string; 
 /**
  * One existing component's own refresh, simulated. `embedded`: the index refreshes the row itself under its own limits, so the row's pool
  * must be unconditioned and priced, its confidence and spread within the index limits; the feed's own cap, converter and status do not
- * apply. `snapshot` (a child read through its published price) and `converter` (the index's SOL/quote feed): the published price must be
+ * apply, and a refresh that fails while carrying that converter leaves the row unchecked. A sampled row starts empty in a new index. A non-DUAL Raydium
+ * CPMM native row with a measured window is priced as its feed publishes it, so that publication (its row, not its quote) is judged as
+ * below. `snapshot` (a child read through its published price) and `converter` (the index's SOL/quote feed): the published price must be
  * fresh, and within the index limits (`mimirV1Mode7ChildOverLimit`; a converter's interval is not one of them).
  */
 async function componentVerdict(deps: V1CreationDependencies, args: PrepareCompositeFeedArgs, f: ReturnType<typeof decodeV1ClassicFeed>, registry: Address,
   feeLamports: number, policy: Limits, read: 'embedded' | 'snapshot' | 'converter'): Promise<Verdict> {
   const who = decodeV1Ticker(f.definition.ticker) ?? f.selfAddress, rows = f.rows.length + (f.converter?.rows.length ?? 0), component = f.selfAddress;
+  const embedded = read === 'embedded', d = f.rows[0]!.descriptor;
+  if (embedded && d.mode === V1Layout.MODE_SAMPLED_INTERVAL) {
+    return { component, refused: `${who}: its pool is read as a sampled interval, which starts empty in a new index and needs at least 2 minutes of samples before a price` };
+  }
   const bytes = await simulateFirstPrice(deps, who, args.authority, [], await childRefresh(deps, f, registry, feeLamports, args.authority), rows, f.selfAddress)
     .catch((error: unknown) => {
       if (!(error instanceof UnpriceableFeedError)) throw error;
+      if (embedded && f.converter) return { unchecked: `${refusalWords(error).replace(`${who}: `, '')} with its own SOL conversion, which ${args.ticker} does not read` };
       if (!error.retry) return { refused: refusalWords(error), cause: error.cause as string | undefined };
       throw new UnpriceableFeedError(error.message, { cause: error.cause, components: [component], retry: error.retry });
     });
   if (bytes === 'split') return { component, unchecked: `${who}: its refresh is too large to simulate` };
   if (!(bytes instanceof Uint8Array)) return { component, ...'refused' in bytes ? bytes : { unchecked: `${who}: ${bytes.unchecked}` } };
   const after = decodeV1ClassicFeed(bytes, f.selfAddress), p = after.prefix;
-  if (read === 'embedded') {
-    const ring = ringOf(after.rows[0]!.ring), cond = ring?.stamp?.cond ?? 0;
-    const named = !ring ? [`${who}: its pool's price is not readable`] : [...cond ? [`${who}: ${conditionWords(cond)}`] : [], ...ring.lastPriceX64 === 0n ? [`${who}: its pool has no price`] : [],
+  if (embedded) {
+    const ring = ringOf(after.rows[0]!.ring), cond = stampCond(after.rows[0]!.ring);
+    const named = !ring ? [`${who}: ${cond ? conditionWords(cond) : "its pool's price is not readable"}`] : [...cond ? [`${who}: ${conditionWords(cond)}`] : [], ...ring.lastPriceX64 === 0n ? [`${who}: its pool has no price`] : [],
       ...ring.lastConfidenceBps > policy.maxComponentConfidenceBps ? [`${who}: pool confidence ${pct(ring.lastConfidenceBps)} · limit ${pct(policy.maxComponentConfidenceBps)}`] : [],
       ...ring.lastSpreadBps > policy.maxComponentDispersionBps ? [`${who}: pool spread ${pct(ring.lastSpreadBps)} · limit ${pct(policy.maxComponentDispersionBps)}`] : []];
-    return named.length ? { component, refused: named.join('; '), cause: `ring conditions ${cond}` } : { component };
+    if (named.length) return { component, refused: named.join('; '), cause: `ring conditions ${cond}` };
+    if (!(d.adapterType === 2 && d.mode === V1Layout.MODE_NATIVE_BOUNDED && d.temporalKind === V1Layout.TEMPORAL_NONE && ring!.windowFlags & 2)) return { component };
   }
-  if (p[V1Layout.OFFSET_STATUS] !== 0 || p[V1Layout.OFFSET_QUOTE_STATUS] !== 0 || u64(p, V1Layout.OFFSET_SNAPSHOT_SLOT) === 0n) {
+  if (embedded ? p[V1Layout.OFFSET_STATUS] !== 0 && p[V1Layout.OFFSET_LB_SOURCES]! & 1 : p[V1Layout.OFFSET_STATUS] !== 0 || p[V1Layout.OFFSET_QUOTE_STATUS] !== 0
+    || u64(p, V1Layout.OFFSET_SNAPSHOT_SLOT) === 0n) {
     const why = classicNoPrice(after, () => who);
     return { component, refused: why.rows.join('; ') || `${who}: its price is not fresh now`, cause: `${why.detail}, quote status ${p[V1Layout.OFFSET_QUOTE_STATUS]}` };
   }
