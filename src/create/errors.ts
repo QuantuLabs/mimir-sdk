@@ -1,11 +1,23 @@
 import { brand as brandKey } from '../brand.js';
+import type { MimirRetry } from '../easy/error.js';
 
 function brand<T extends abstract new (...args: never[]) => object>(name: string, type: T): T {
   return brandKey(`@quantulabs/mimir-sdk/create:${name}`, type);
 }
 
-/** Refused before any approval: the feed could never price. The message names the row, metric, value and limit. */
-export class UnpriceableFeedError extends Error {}
+/**
+ * Refused before any approval: the feed could never price. The message names the row, metric, value and limit; `components`, the index
+ * components refused; `retry`, set when the program error behind it passes (its program-code retry).
+ */
+export class UnpriceableFeedError extends Error {
+  readonly components?: readonly string[];
+  readonly retry?: Exclude<MimirRetry, 'never'>;
+  constructor(message: string, options?: { cause?: unknown; components?: readonly string[]; retry?: Exclude<MimirRetry, 'never'> }) {
+    super(message, options);
+    if (options?.components?.length) this.components = options.components;
+    if (options?.retry) this.retry = options.retry;
+  }
+}
 brand('UnpriceableFeedError', UnpriceableFeedError);
 /** Refused before any approval: this creator's composite with the same quote, exponent, components and quantities exists. */
 export class CompositeExistsError extends Error {

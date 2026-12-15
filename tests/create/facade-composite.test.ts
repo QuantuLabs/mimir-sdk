@@ -6,6 +6,7 @@ import { v1RegistryAccount } from '../helpers/staticConnection.js';
 import { getAddressDecoder, getAddressEncoder } from '@solana/kit';
 import * as V1Create from '../../src/create/v1-create.js';
 import { MimirBetaCollateralRequiredError, MimirBetaError } from '../../src/beta/errors.js';
+import { UnpriceableFeedError } from '../../src/create/errors.js';
 import * as K from '../../src/v1/layout/classic.js';
 
 const payer = '6Ba7yenKXHuauCn451XN8UotWgKtZyvxPMFwcPZza2Kz', composite = 'Bb4vQ7vh6ftkZqHpZ7zFNu3eDeGHQzVdcBbSxLfzNJ2E';
@@ -181,9 +182,11 @@ console.log('composite create then first-price: ok');
 // Above 64 accounts fused: CREATE, then the first price, one more approval, decided before any purchase.
 {
   fit = () => ({ createAndPrice: 67, refresh: 54, limit: 64, mode: 'split' });
-  outcome = () => { throw new MimirBetaCollateralRequiredError({ authority: payer, mint: 'CoLAyH8CRuBLyr2BRDozka3dJ5XH97BSa6WpZL9NAqWL', tokenAccount: payer, decimals: 6,
-    requiredAmountRaw: 4_000_000_000n, balanceRaw: 0n, shortfallRaw: 1n, accountMissing: false, draftHash: 'd', fundingCosts, compositeJourney: { root: { feed: composite, feedId: payer } } } as never); };
   let fresh = 'fresh';
+  /** The journey's gate: a component whose refresh fails is refused by address before any paid step. */
+  const gate = () => { if (fresh === 'fails') throw new UnpriceableFeedError('AAA: its first price fails (InvalidSourceConfig), so MYIDX would get no first price. Choose other components. Nothing was sent.', { components: [feeds.AAA!] }); };
+  outcome = () => { gate(); throw new MimirBetaCollateralRequiredError({ authority: payer, mint: 'CoLAyH8CRuBLyr2BRDozka3dJ5XH97BSa6WpZL9NAqWL', tokenAccount: payer, decimals: 6,
+    requiredAmountRaw: 4_000_000_000n, balanceRaw: 0n, shortfallRaw: 1n, accountMissing: false, draftHash: 'd', fundingCosts, compositeJourney: { root: { feed: composite, feedId: payer } } } as never); };
   globalThis.fetch = (async (u: unknown, init: { body: string }) => {
     const { id, method } = JSON.parse(init.body), ok = (result: unknown) => Response.json({ jsonrpc: '2.0', id, result });
     if (method === 'getLatestBlockhash') return ok({ context: { slot: 9 }, value: { blockhash: '11111111111111111111111111111111', lastValidBlockHeight: 99 } });
@@ -198,7 +201,8 @@ console.log('composite create then first-price: ok');
   fresh = 'unfunded';
   assert.equal((await planComposite(args)).accounts?.mode, 'split');
   fresh = 'fails';
-  await assert.rejects(planComposite(args), (e: { code?: string; message?: string }) => e.code === 'UNPRICEABLE' && /Nothing was sent/.test(e.message!));
+  await assert.rejects(planComposite(args), (e: { code?: string; message?: string; components?: string[] }) => e.code === 'UNPRICEABLE' && /Nothing was sent/.test(e.message!)
+    && JSON.stringify(e.components) === JSON.stringify([feeds.AAA]));
   // A refresh above the limit: refused before any purchase, in plain words.
   fit = () => { throw new MimirBetaError('TRANSACTION_TOO_LARGE', 'This index needs 71 accounts to refresh; a transaction allows 64. Remove a component or pick pools on fewer accounts.', undefined,
     { size: { keys: 71, bytes: null, maxKeys: 64, maxBytes: 4_096 } }); };
@@ -208,7 +212,7 @@ console.log('composite create then first-price: ok');
   // The planned create step is not doubled at run time: create, first-price, ready.
   fit = () => ({ createAndPrice: 67, refresh: 54, limit: 64, mode: 'split' });
   fresh = 'fresh';
-  outcome = () => ({ root: { feed: composite, feedId: payer }, next: { operationId: 'root', preparedStep: { ...step, review: { ...step.review, firstPrice: null } } } });
+  outcome = () => { gate(); return { root: { feed: composite, feedId: payer }, next: { operationId: 'root', preparedStep: { ...step, review: { ...step.review, firstPrice: null } } } }; };
   const own = await planComposite({ ...args, payer: signer });
   assert.deepEqual(own.steps.map((x) => x.kind), ['create', 'first-price']);
   let sent = 0;

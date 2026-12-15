@@ -776,7 +776,8 @@ it('a snapshot child with an Orca row is refused when its creator-asserted decim
   await expect(draftV1Composite(deps(rpc), input as never)).rejects.toThrow('it cannot enter an index');
 });
 
-it('a mixed index (one multi-row, one one-row child) embeds the one-row child as planMimirV1Mode7CompositeCreation does, and its gate judges both', async () => {
+/** A mode-7 index MIXED over a two-row Classic (feeds[0]) and the one-row CLMM native-bounded `sol_usdc_clmm` Classic, embedded (feeds[1]). */
+async function mixedIndex() {
   const load = (name: string) => JSON.parse(readFileSync(`tests/fixtures/v1Refresh/${name}.json`, 'utf8'));
   const two = load('usdc_2src_clmm_orca'), one = load('sol_usdc_clmm');
   const bytesOf = (f: { accounts: Record<string, { data: string }>; request: { feed: string } }) => Uint8Array.from(Buffer.from(f.accounts[f.request.feed]!.data, 'base64'));
@@ -792,27 +793,175 @@ it('a mixed index (one multi-row, one one-row child) embeds the one-row child as
   const rpc = await chain(store);
   await asTreasury(store);
   const input = { authority: payer, ticker: 'MIXED', quoteMint, displayName: '', policy: compositePolicy, components: ids.map((feedId) => ({ feedId, quantityX64: 1n << 64n })) };
-  const d = await draftV1Composite(deps(rpc), input as never);
+  const d = await draftV1Composite(deps(rpc), input as never), r = rpc as unknown as { simulateTransaction: unknown };
+  /** The next simulations of `target` answer `value`; every other one is a Fresh first price. */
+  const answer = (target: Address, value: object) => { r.simulateTransaction = (wire: string, c?: { accounts?: { addresses: readonly Address[] } }) =>
+    c?.accounts?.addresses[0] === target ? { send: async () => ({ context: { slot: 9n }, value }) } : freshFirstPrice(wire, c); };
+  return { store, quoteMint, feeds, d, simulate: await d.gate(), answer, activity: new DataView(bytesOf(one).buffer).getUint16(V1.V1Layout.CFG_OFFSET_MAX_SOURCE_ACTIVITY_AGE_SLOTS, true) };
+}
+
+it('a mixed index (one multi-row, one one-row child) embeds the one-row child as planMimirV1Mode7CompositeCreation does, and its gate judges both', async () => {
+  const { store, quoteMint, feeds, d, simulate, answer, activity } = await mixedIndex();
   const policy = d.policy as { maxComponentConfidenceBps: number; maxComponentDispersionBps: number };
   expect(policy.maxComponentConfidenceBps >= 1_000 && policy.maxComponentDispersionBps >= 2_000).toBe(true);
-  const activity = new DataView(bytesOf(one).buffer).getUint16(V1.V1Layout.CFG_OFFSET_MAX_SOURCE_ACTIVITY_AGE_SLOTS, true);
   expect(d.policy.maxComponentSnapshotAgeSlots).toBe(Math.max(64, activity, d.policy.maxSnapshotAgeSlots));
   expect(d.policy.maxComponentSnapshotAgeSlots).toBeGreaterThan(64);
   const plan = await V1.planMimirV1Mode7CompositeCreation({ programId, payer, ticker: 'MIXED', quoteMint, read: async (a) => store.get(a)?.data ?? null,
     children: [{ feed: feeds[0]!, quantityX64: 1n << 64n }, { feed: feeds[1]!, quantityX64: 1n << 64n, embedded: true }], ...d.policy });
   expect([d.feedId, d.core]).toEqual([plan.feedId, plan.instructions]);
   // The gate judges the embedded row through its feed's own refresh, and names a child no simulation could judge instead of passing it.
-  const simulate = await d.gate(), r = rpc as unknown as { simulateTransaction: unknown };
-  const answer = (target: Address, value: object) => (wire: string, c?: { accounts?: { addresses: readonly Address[] } }) =>
-    c?.accounts?.addresses[0] === target ? { send: async () => ({ context: { slot: 9n }, value }) } : freshFirstPrice(wire, c);
-  const paused = firstPriceFeed(feeds[1]!, 0n, 1);
-  new DataView(paused.buffer).setUint16(V1.V1Layout.OFFSET_LB_CONDITIONS, 1, true); paused[V1.V1Layout.OFFSET_LB_SOURCES] = 1;
-  r.simulateTransaction = answer(feeds[1]!, { err: null, logs: [], accounts: [{ data: [Buffer.from(paused).toString('base64'), 'base64'] }] });
-  const embedded = await simulate().then(() => 'passed', (e: Error) => e.message);
-  r.simulateTransaction = answer(feeds[0]!, { err: 'AccountNotFound', logs: [] });
+  answer(feeds[1]!, { err: null, logs: [], accounts: [{ data: [Buffer.from(firstPriceFeed(feeds[1]!, 0n, 1, { cond: 1 })).toString('base64'), 'base64'] }] });
+  const embedded = await simulate().then(() => null, (e: Error & { components?: string[] }) => e);
+  answer(feeds[0]!, { err: 'AccountNotFound', logs: [] });
   const child = await simulate() as { unchecked?: string } | void;
-  expect([/: pool paused, so MIXED would get no first price\. Choose other components\. Nothing was sent\.$/.test(embedded),
-    /: its payer has no SOL to simulate it$/.test(child?.unchecked ?? '')]).toEqual([true, true]);
+  expect([/: pool paused, so MIXED would get no first price\. Choose other components\. Nothing was sent\.$/.test(embedded?.message ?? ''), embedded?.components,
+    /: its payer has no SOL to simulate it$/.test(child?.unchecked ?? '')]).toEqual([true, [feeds[1]], true]);
+});
+
+it('a mixed index judges its embedded row as the index reads it: the feed\'s own cap, warm-up or converter do not refuse it; an unreadable, conditioned or over-limit pool does', async () => {
+  const { feeds, d, simulate, answer } = await mixedIndex();
+  const judged = async (b: Uint8Array) => {
+    answer(feeds[1]!, { err: null, logs: [], accounts: [{ data: [Buffer.from(b).toString('base64'), 'base64'] }] });
+    return simulate().then((g) => (g as { unchecked?: string } | void)?.unchecked ?? 'priced', (e: Error & { components?: string[] }) => `${e.message.replace(/^\S+: /, '')} ${JSON.stringify(e.components)}`);
+  };
+  /** The feed's own published price degraded with `conditions` on its row (its cap, warm-up), or on its quote (its converter); its ring as `ring`. */
+  const degraded = (conditions: number, ring: Parameters<typeof firstPriceFeed>[3] = {}, quoteStatus = 0) => {
+    const b = firstPriceFeed(feeds[1]!, 0n, 1, ring);
+    new DataView(b.buffer).setUint16(V1.V1Layout.OFFSET_LB_CONDITIONS, conditions, true); b[V1.V1Layout.OFFSET_LB_SOURCES] = 1; b[V1.V1Layout.OFFSET_QUOTE_STATUS] = quoteStatus;
+    return b;
+  };
+  const unreadable = firstPriceFeed(feeds[1]!), at = V1.decodeV1ClassicFeed(unreadable).rows[0]!.ring.byteOffset;
+  unreadable.fill(0, at, at + 544);
+  const limit = d.policy.maxComponentConfidenceBps, refused = (words: string) => `${words}, so MIXED would get no first price. Choose other components. Nothing was sent. ${JSON.stringify([feeds[1]])}`;
+  const verdicts: string[] = [];
+  // Sealed at a tighter cap with its pool at 200 bps, warming (no authenticated duration yet), its own converter conditioned; then an
+  // unreadable ring, a carry over a conditioned pool, a pool over the index confidence limit.
+  for (const b of [degraded(256, { confidenceBps: 200 }), degraded(256), degraded(32, {}, 1), unreadable, firstPriceFeed(feeds[1]!, 1n, 1, { cond: 32 }),
+    degraded(0, { confidenceBps: limit + 1 })]) verdicts.push(await judged(b));
+  expect(verdicts).toEqual(['priced', 'priced', 'priced', refused("its pool's price is not readable"), refused('depth below the floor'),
+    refused(`pool confidence ${(limit + 1) / 100}% · limit ${limit / 100}%`)]);
+});
+
+it('a mixed index judges its snapshot child through its published price: over an index limit or failing its refresh it is refused by address; a passing program error is retried by address', async () => {
+  const { feeds, d, simulate, answer } = await mixedIndex();
+  const limit = d.policy.maxComponentConfidenceBps, wide = firstPriceFeed(feeds[0]!);
+  new DataView(wide.buffer).setUint16(V1.V1Layout.OFFSET_CONFIDENCE_BPS, limit + 1, true);
+  const outcome = async (value: object) => {
+    answer(feeds[0]!, { logs: [], ...value });
+    return simulate().then((g) => (g as { unchecked?: string } | void)?.unchecked ?? 'priced', (e: Error & { retry?: string; components?: string[] }) => [e.message.replace(/^\S+: /, ''), e.retry ?? 'never', e.components]);
+  };
+  const refused = (words: string) => `${words}, so MIXED would get no first price. Choose other components. Nothing was sent.`;
+  expect([await outcome({ err: null, accounts: [{ data: [Buffer.from(wide).toString('base64'), 'base64'] }] }), await outcome({ err: { InstructionError: [0, { Custom: 35 }] } }),
+    await outcome({ err: { InstructionError: [0, { Custom: 15 }] } })]).toEqual([
+    [refused(`its confidence ${limit + 1} bps is above the index limit ${limit} bps`), 'never', [feeds[0]]],
+    [refused('its first price fails (FeedConfigNotActive)'), 'never', [feeds[0]]],
+    ['its first price fails (StaleSourceActivity). Choose other pools. Nothing was sent.', 'now', [feeds[0]]]]);
+});
+
+it('a USDC mixed index with a SOL-quoted component judges the SOL/USDC converter it reads: degraded or over the index limits, it is refused before payment', async () => {
+  const two = JSON.parse(readFileSync('tests/fixtures/v1Refresh/usdc_2src_clmm_orca.json', 'utf8'));
+  const store = new Map<Address, Acc>(Object.entries(two.accounts as Record<string, { owner: string; data: string }>).map(([a, x]) =>
+    [a as Address, { owner: x.owner as Address, executable: false, data: Uint8Array.from(Buffer.from(x.data, 'base64')) }]));
+  const multi = Uint8Array.from(Buffer.from(two.accounts[two.request.feed].data, 'base64')), [multiFeed] = await V1.findMimirV1ClassicFeedPda(programId, addr(85));
+  multi.set(getAddressEncoder().encode(multiFeed), 48); multi.set(getAddressEncoder().encode(addr(85)), 16);
+  store.set(multiFeed, { owner: programId, executable: false, data: multi });
+  const solId = await V1.deriveMimirV1ClassicFeedId(SOL, USDC_QUOTE_MINT, 0), solFeed = await classicAt(store, 'reference_usdc_cpmm_m0', solId, SOL);
+  // Its own converter row is a CLMM mode-2 row, as the SOL feed's.
+  const solQuoted = store.get(await classicAt(store, 'sol_quoted_cpmm_m0', addr(86)))!.data, L = V1.V1Layout;
+  const conv = L.CLASSIC_ROWS + L.SOURCE_ROW_LEN + L.CONVERTER_FIXED_LEN + L.ROW_DESCRIPTOR;
+  solQuoted[conv + L.D_MODE] = 2; solQuoted[conv + L.D_ADAPTER_TYPE] = 1; solQuoted[conv + L.D_ADAPTER_VERSION] = 0;
+  const rpc = await chain(store);
+  await asTreasury(store);
+  const d = await draftV1Composite(deps(rpc), { authority: payer, ticker: 'MIXS', quoteMint: USDC_QUOTE_MINT, displayName: '', policy: compositePolicy,
+    components: [addr(85), addr(86)].map((feedId) => ({ feedId, quantityX64: 1n << 64n })) } as never);
+  expect(d.mode7).toBe(true);
+  const simulate = await d.gate(), r = rpc as unknown as { simulateTransaction: unknown }, targets: Address[] = [];
+  const answer = (b: Uint8Array) => { r.simulateTransaction = (wire: string, c?: { accounts?: { addresses: readonly Address[] } }) => (targets.push(c!.accounts!.addresses[0]!),
+    c?.accounts?.addresses[0] === solFeed ? { send: async () => ({ context: { slot: 9n }, value: { err: null, logs: [], accounts: [{ data: [Buffer.from(b).toString('base64'), 'base64'] }] } }) } : freshFirstPrice(wire, c)); };
+  const verdict = () => simulate().then(() => 'priced', (e: Error & { components?: string[] }) => [/so MIXS would get no first price\. Choose other components\. Nothing was sent\.$/.test(e.message), e.components]);
+  answer(firstPriceFeed(solFeed));
+  expect([await verdict(), targets.includes(solFeed)]).toEqual(['priced', true]);
+  const wide = firstPriceFeed(solFeed);
+  new DataView(wide.buffer).setUint16(V1.V1Layout.OFFSET_CONFIDENCE_BPS, d.policy.maxComponentConfidenceBps + 1, true);
+  for (const b of [firstPriceFeed(solFeed, 0n, 1), wide]) { answer(b); expect(await verdict()).toEqual([true, [solFeed]]); }
+});
+
+/** The simulation of `target` answers `state()`; every other one goes to `freshFirstPrice`. Each simulated account lands in `targets`. */
+const simulating = (target: Address, state: () => Uint8Array, targets: Address[]) => (wire: string, c?: { accounts?: { addresses: readonly Address[] } }) => {
+  const at = c?.accounts?.addresses[0];
+  targets.push(at!);
+  return at === target ? { send: async () => ({ context: { slot: 9n }, value: { err: null, logs: [], accounts: [{ data: [Buffer.from(state()).toString('base64'), 'base64'] }] } }) }
+    : freshFirstPrice(wire, c);
+};
+
+it('a journey with a component to create judges its existing ones before any purchase or child CREATE: a paused one is refused by address', async () => {
+  const fixture = await makeBetaCaptureFixture('raydium-clmm', { seed: 12, quoteMint: USDC_QUOTE_MINT });
+  const c = await decodeMimirBetaCaptureCandidate(fixture.input);
+  const pool = { eligibility: 'eligible', family: 'raydium-clmm', programId: c.programId, pool: c.pool, descriptorId: c.descriptorId,
+    descriptorHash: c.descriptorHash, readPlan: fixture.input.expectedPlan, canonicalMint0: c.canonicalMint0, canonicalMint1: c.canonicalMint1,
+    canonicalPairKey: c.canonicalPairKey, direction: 'quote-per-base', baseMint: c.baseMint, quoteMint: c.quoteMint, baseVault: c.baseVault,
+    quoteVault: c.quoteVault, adapterVersion: c.adapterVersion, token2022Mint: c.token2022Mint, token2022PolicyHash: c.token2022PolicyHash,
+    minLiquidityNative: 1n, minDepthTo50BpsNative: 1_000n, observedSlot: 1n, validThroughSlot: 2n, evidenceHash: 'a'.repeat(64), creation: fixture.creation } as MimirBetaEligiblePool;
+  const store = new Map<Address, Acc>(fixture.fixtureAccounts.map((x) => [x.address, x]));
+  if (!store.has(c.baseMint)) store.set(c.baseMint, mint(9));
+  if (!store.has(c.quoteMint)) store.set(c.quoteMint, mint(6));
+  const present = await classicAt(store, 'reference_usdc_cpmm_m0', addr(63));
+  withReadyNativeHistory(store, 9n);
+  const rpc = await chain(store);
+  const [ata] = await V1.findMimirV1AssociatedTokenAddress(payer, cola), held = new Uint8Array(165);
+  held.set(getAddressEncoder().encode(cola)); held.set(getAddressEncoder().encode(payer), 32); held[108] = 1; new DataView(held.buffer).setBigUint64(64, 10n ** 9n, true);
+  store.set(ata, { owner: TOKEN, executable: false, data: held });
+  const input = { authority: payer, ticker: 'NEWB', quoteMint: c.quoteMint, displayName: '', policy: compositePolicy, identity: { asset: addr(70), agentUri: '' },
+    creatorCollateralTokenAccount: ata, allowCollateralFunding: true, components: [
+      { feedId: addr(64), sourceConfig: addr(65), quantityX64: 1n << 64n, createClassic: { baseMint: c.baseMint, ticker: 'KID', pool, policy,
+        identity: { asset: addr(72), agentUri: '' } } },
+      { feedId: addr(63), sourceConfig: (await V1.findMimirV1SourceConfigAddress(programId, addr(63), 0))[0], quantityX64: 1n << 64n }] };
+  let state = firstPriceFeed(present, 0n, 1, { cond: 1 });
+  const targets: Address[] = [], reviewed: unknown[] = [];
+  rpc.simulateTransaction = simulating(present, () => state, targets) as never;
+  const spy = vi.spyOn(review, 'prepareReview').mockImplementation(async (a) => { reviewed.push(a); return { step: a.step, review: { simulation: { contextSlot: 9n } },
+    transaction: { serializedTransaction: new Uint8Array(900), packet: { accountCount: 20, instructionCount: 1, signatureCount: 1 } } } as never; });
+  const run = (extra: object) => prepareV1CompositeFeedJourney(deps(rpc), { input: { ...input, ...extra } } as never, rpc as never)
+    .then((j) => ({ next: j.next?.operationId, unchecked: j.unchecked }), (e: Error & { code?: string; components?: string[]; unchecked?: string }) =>
+      e.code === 'COLLATERAL_REQUIRED' ? { code: e.code, unchecked: e.unchecked } : { message: e.message, components: e.components });
+  try {
+    // Paused: refused by address, before the full purchase (COLLATERAL_REQUIRED) and before the child CREATE review (COLA held).
+    const paused = { message: 'BONK: pool paused, so NEWB would get no first price. Choose other components. Nothing was sent.', components: [present] };
+    expect([await run({ fullCollateralPurchase: true }), await run({}), reviewed.length, targets.includes(present)]).toEqual([paused, paused, 0, true]);
+    // Healthy: the purchase, else the child CREATE, with the index's own first price named as not simulated yet.
+    state = firstPriceFeed(present);
+    const own = 'NEWB: its own first price is simulated once its new components exist';
+    expect([await run({ fullCollateralPurchase: true }), await run({})]).toEqual([{ code: 'COLLATERAL_REQUIRED', unchecked: own }, { next: 'child:0', unchecked: own }]);
+  } finally { spy.mockRestore(); }
+});
+
+it('an index of existing one-row feeds too large to simulate with its CREATE judges each one before any purchase: a paused one is refused by address', async () => {
+  const one = JSON.parse(readFileSync('tests/fixtures/v1Refresh/sol_usdc_clmm.json', 'utf8')), raw = Uint8Array.from(Buffer.from(one.accounts[one.request.feed].data, 'base64'));
+  const store = new Map<Address, Acc>(Object.entries(one.accounts as Record<string, { owner: string; data: string }>).map(([a, x]) =>
+    [a as Address, { owner: x.owner as Address, executable: false, data: Uint8Array.from(Buffer.from(x.data, 'base64')) }]));
+  const ids = [addr(100), addr(101), addr(102), addr(103), addr(104)], feeds: Address[] = [];
+  // Each feed owned through its own Core asset by another wallet: CREATE_COMPOSITE carries both accounts, so it no longer fits with the refresh.
+  for (const [i, id] of ids.entries()) {
+    const [feed] = await V1.findMimirV1ClassicFeedPda(programId, id), bytes = raw.slice(), asset = addr(110 + i), owner = new Uint8Array(33);
+    bytes.set(getAddressEncoder().encode(feed), 48); bytes.set(getAddressEncoder().encode(id), 16); bytes.set(getAddressEncoder().encode(asset), K.CLASSIC_IDENTITY_ASSET);
+    owner[0] = 1; owner.set(getAddressEncoder().encode(addr(120 + i)), 1);
+    store.set(asset, { owner: V1.MIMIR_V1_MPL_CORE_PROGRAM_ID as Address, executable: false, data: owner });
+    store.set(feed, { owner: programId, executable: false, data: bytes }); feeds.push(feed);
+  }
+  const rpc = await chain(store);
+  await asTreasury(store);
+  const input = { authority: payer, ticker: 'FIVE', quoteMint: USDC_QUOTE_MINT, displayName: '', policy: compositePolicy, creatorCollateralTokenAccount: (await V1.findMimirV1AssociatedTokenAddress(payer, cola))[0],
+    allowCollateralFunding: true, components: ids.map((feedId) => ({ feedId, quantityX64: 1n << 64n })) };
+  expect((await compositeFit(deps(rpc), input as never)).mode).toBe('split');
+  let state = firstPriceFeed(feeds[4]!, 0n, 1, { cond: 1 });
+  const targets: Address[] = [];
+  rpc.simulateTransaction = simulating(feeds[4]!, () => state, targets) as never;
+  const verdict = () => prepareV1CompositeFeed(deps(rpc), input as never).then(() => 'prepared', (e: Error & { code?: string; components?: string[]; unchecked?: string }) =>
+    e.code === 'COLLATERAL_REQUIRED' ? { code: e.code, unchecked: e.unchecked } : { message: e.message, components: e.components });
+  expect([await verdict(), feeds.every((f) => targets.includes(f))]).toEqual([{ message: 'SOL: pool paused, so FIVE would get no first price. Choose other components. Nothing was sent.',
+    components: [feeds[4]] }, true]);
+  state = firstPriceFeed(feeds[4]!);
+  expect(await verdict()).toEqual({ code: 'COLLATERAL_REQUIRED', unchecked: undefined });
 });
 
 /** A multi-row Classic at `ids[0]` and a one-row Raydium CPMM native Classic at `ids[1]`, both publishing in `quoteMint`. */

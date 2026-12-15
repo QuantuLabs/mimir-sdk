@@ -1,11 +1,11 @@
 // An index over multi-row classics through the facade: snapshot components, CREATE alone, then one child-price step per child group and the
-// first price; the resume path plans the same steps; a snapshot child above the index interval is refused before any purchase.
+// first price; the resume path plans the same steps; the journey's verdict on its components reaches the plan and each paid step.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { mock } from 'node:test';
 import { getAddressDecoder, getAddressEncoder, type Address } from '@solana/kit';
 import * as Purchase from '../../src/create/collateral-purchase.js';
-import { InsufficientSolError } from '../../src/create/errors.js';
+import { InsufficientSolError, UnpriceableFeedError } from '../../src/create/errors.js';
 import * as V1Create from '../../src/create/v1-create.js';
 import * as Decoders from '../../src/v1/decoders.js';
 import * as K from '../../src/v1/layout/classic.js';
@@ -20,14 +20,17 @@ mock.module(new URL('../../src/v1/decoders.ts', import.meta.url).href, { namedEx
   const point = pointRows.has(address) || dual ? [{ ...v1.rows[0]!, descriptor: { ...v1.rows[0]!.descriptor, ...(dual ? { temporalKind: 6 } : { mode: 5 }) } }, ...v1.rows.slice(1)] : v1.rows;
   return rows[address] ? { ...v1, rows: point, header: { ...v1.header, n: rows[address]!, ...(dual ? { status: 0 } : {}) }, owner: { ...v1.owner, identityAsset: null } } : v1;
 } } });
-let journeys = 0, cap = 1_000, idxIx: unknown, simErr: unknown = null, rootReady = false;
+let journeys = 0, idxIx: unknown, simErr: unknown = null, rootStep: object | null = null;
+/** The journey's latest verdict: a refusal it throws, or the reason it gave none. */
+let verdict: { refused?: Error; unchecked?: string } = {};
 mock.module(new URL('../../src/create/v1-create.ts', import.meta.url).href, { namedExports: { ...V1Create,
-  compositeFit: async () => ({ createAndPrice: 40, refresh: 0, limit: 64, mode: 'split', limits: { maxComponentConfidenceBps: cap, maxComponentDispersionBps: 2_000 }, refreshInstruction: idxIx }),
+  compositeFit: async () => ({ createAndPrice: 40, refresh: 0, limit: 64, mode: 'split', limits: { maxComponentConfidenceBps: 1_000, maxComponentDispersionBps: 2_000 }, refreshInstruction: idxIx }),
   prepareV1CompositeFeedJourney: async () => { journeys++;
-    if (rootReady) return { root: { feed: composite, feedId: payer }, next: { operationId: 'root', preparedStep: {} } } as never;
+    if (verdict.refused) throw verdict.refused;
+    if (rootStep) return { root: { feed: composite, feedId: payer }, next: { operationId: 'root', preparedStep: rootStep } } as never;
     throw new MimirBetaCollateralRequiredError({ authority: payer, mint: 'CoLAyH8CRuBLyr2BRDozka3dJ5XH97BSa6WpZL9NAqWL',
     tokenAccount: payer, decimals: 6, requiredAmountRaw: 1n, balanceRaw: 0n, shortfallRaw: 1n, accountMissing: false, draftHash: 'd', maxRefreshFeeLamports: 30n, refreshRows: 3,
-    fundingCosts: { totalLamports: 1_000n, protocolFeeLamports: 0n }, compositeJourney: { root: { feed: composite, feedId: payer } } } as never); } } });
+    fundingCosts: { totalLamports: 1_000n, protocolFeeLamports: 0n }, compositeJourney: { root: { feed: composite, feedId: payer } }, ...(verdict.unchecked ? { unchecked: verdict.unchecked } : {}) } as never); } } });
 mock.module(new URL('../../src/create/collateral-purchase.ts', import.meta.url).href, { namedExports: { ...Purchase, prepareCollateralPurchase: async () => {
   if (simErr) throw new InsufficientSolError(1n, 0n);
   return { transaction: { messageHash: 'h', config: { computeUnitLimit: 1 }, serializedTransaction: new Uint8Array(1) }, inputLamports: 1n, networkFeeLamports: 1n,
@@ -48,11 +51,9 @@ const index = () => { const groups = planMimirV1ChildFirstRefresh([[child[feeds.
 mock.module(new URL('../../src/easy/refresh.ts', import.meta.url).href, { namedExports: { refreshInstructions: async (feed: string) => !child[feed] ? index()
   : { instructions: [child[feed]], refreshFeeLamports: 5n, computeUnitLimit: 100_000 } } });
 const Price = await import('../../src/easy/price.js');
-let confidence = 50, widthBps = 50, dispersion = 0;
 const ONE = 1n << 64n;
 mock.module(new URL('../../src/easy/price.ts', import.meta.url).href, { namedExports: { ...Price,
-  decodePrice: async () => !priced ? { status: 'none' } : { status: 'fresh', confidenceBps: confidence, dispersionBps: dispersion, slot: 1n, priceX64: ONE,
-    lowerX64: ONE - ONE * BigInt(widthBps) / 10_000n, upperX64: ONE + ONE * BigInt(widthBps) / 20_000n } } });
+  decodePrice: async () => !priced ? { status: 'none' } : { status: 'fresh', confidenceBps: 50, dispersionBps: 0, slot: 1n, priceX64: ONE, lowerX64: ONE, upperX64: ONE } } });
 let priced = true;
 const { planComposite, prepareComposite } = await import('../../src/create/facade.js');
 const { findMimirV1TickerClaimPda, findMimirV1AdminConfigPda, findMimirV1RegistryPda } = await import('../../src/v1/build.js');
@@ -153,46 +154,52 @@ console.log('mode-7 one-row snapshot child checked: ok');
   console.log('mode-7 resume: ok');
 }
 
-// A snapshot child above an index limit (confidence, asymmetric interval width, dispersion): UNPRICEABLE before any purchase step; at the limit it plans.
-for (const [metric, set, limit] of [['confidence', (v: number) => { confidence = v; }, 1_000], ['interval width', (v: number) => { widthBps = v; }, 1_000],
-  ['dispersion', (v: number) => { dispersion = v; }, 2_000]] as const) {
-  set(limit);
-  assert.equal((await planComposite(args)).steps[0]!.kind, 'buy-cola');
-  set(limit + 1); methods.length = 0;
-  await assert.rejects(planComposite(args), (e: { code?: string; message: string; components?: string[] }) => e.code === 'UNPRICEABLE'
-    && e.message.includes(`its ${metric} ${limit + 1} bps is above the index limit ${limit} bps`) && /Nothing was sent/.test(e.message)
-    && JSON.stringify(e.components) === JSON.stringify([feeds.AAA]));
+// The journey judges the components (v1-create): its refusal reaches the plan and each paid step with its components and retry, words unchanged.
+for (const retry of [undefined, 'now'] as const) {
+  const words = `AAA: its confidence 1001 bps is above the index limit 1000 bps, so MYIDX would get no first price. Choose other components. Nothing was sent.`;
+  verdict = { refused: new UnpriceableFeedError(words, { components: [feeds.AAA!], ...(retry ? { retry } : {}) }) }; methods.length = 0;
+  const p = await planComposite(args).catch((e) => e);
+  assert.deepEqual([p.code, p.retry, p.message, p.components], ['UNPRICEABLE', retry ?? 'never', words, [feeds.AAA]]);
   assert.ok(!methods.includes('sendTransaction'));
-  confidence = widthBps = 50; dispersion = 0;
 }
-console.log('mode-7 snapshot limits refused: ok');
+verdict = {};
+console.log('mode-7 component refusal mapped with its components: ok');
 
-// A component whose own refresh fails is named with its program error in words; the raw error stays in `cause`.
-simErr = { InstructionError: [1, { Custom: 15 }] }; methods.length = 0;
-await assert.rejects(planComposite(args), (e: { code?: string; message: string; cause?: unknown; components?: string[] }) => e.code === 'UNPRICEABLE'
-  && e.message.startsWith('BONK: its price is not fresh now (its refresh fails: StaleSourceActivity), so MYIDX would get no first price.')
-  && JSON.stringify(e.cause) === '{"InstructionError":[1,{"Custom":15}]}' && JSON.stringify(e.components) === JSON.stringify([feeds.AAA]));
-assert.ok(!methods.includes('sendTransaction'));
-simErr = null;
-console.log('mode-7 component refresh failure named: ok');
-
-// A payer without SOL when the plan is made: no component refresh can be simulated and the plan holds that error. Still unfunded, a paid
-// step fails on its own funding; once funded, each paid step is refused until planned again.
-simErr = 'AccountNotFound';
+// A child-price step that fails in simulation names its component by address.
 {
   const p = await planComposite(args);
-  assert.deepEqual([p.unchecked, p.steps.slice(0, 2).map((s) => s.kind)], ['"AccountNotFound"', ['buy-cola', 'create']]);
-  await assert.rejects(prepareComposite(p, 0), (e: { code?: string }) => e.code === 'INSUFFICIENT_SOL');
+  simErr = { InstructionError: [1, { Custom: 15 }] };
+  const e = await prepareComposite(p, 2).catch((x) => x);
+  assert.deepEqual([e.code, e.retry, e.components, /its component \S+ fails \(StaleSourceActivity\)/.test(e.message)], ['UNPRICEABLE', 'now', [feeds.AAA], true]);
   simErr = null;
-  const stale = (e: { code?: string; message: string }) => e.code === 'PLAN_STALE' && /could not be simulated when planned \("AccountNotFound"\); plan again$/.test(e.message);
-  await assert.rejects(prepareComposite(p, 0), stale);
-  rootReady = true;
-  await assert.rejects(prepareComposite(p, 1), stale);
-  rootReady = false;
-  const again = await planComposite(args);
-  assert.deepEqual([again.unchecked, (await prepareComposite(again, 0)).kind], [undefined, 'buy-cola']);
+  console.log('mode-7 child-price failure names its component: ok');
 }
-console.log('mode-7 unchecked plan refused at its paid steps once funded: ok');
+
+// A payer without SOL when the plan is made: the plan says so (`unchecked`, a warning); any other missing verdict is a warning only. Still
+// unfunded, a paid step fails on its own funding; once funded, each paid step is built from the journey's latest verdict.
+{
+  verdict = { unchecked: 'MYIDX: its payer has no SOL to simulate it' };
+  const p = await planComposite(args);
+  verdict = { unchecked: 'AAA: its refresh is too large to simulate' };
+  const blind = await planComposite(args);
+  const warned = (x: { warnings: string[] }, why: string) => x.warnings.includes(`first price not checked before payment: ${why}`);
+  assert.deepEqual([p.unchecked, warned(p, 'MYIDX: its payer has no SOL to simulate it'), blind.unchecked, warned(blind, 'AAA: its refresh is too large to simulate'), p.steps.slice(0, 2).map((s) => s.kind)],
+    ['MYIDX: its payer has no SOL to simulate it', true, undefined, true, ['buy-cola', 'create']]);
+  simErr = 'AccountNotFound';
+  await assert.rejects(prepareComposite(p, 0), (e: { code?: string }) => e.code === 'INSUFFICIENT_SOL');
+  simErr = null; verdict = {};
+  assert.equal((await prepareComposite(p, 0)).kind, 'buy-cola');
+  const { compileMimirBetaTransactionV1 } = await import('../../src/beta/transactionV1.js');
+  rootStep = { transaction: await compileMimirBetaTransactionV1({ feePayer: payer as Address, recentBlockhash: '11111111111111111111111111111111', lastValidBlockHeight: 99n,
+    instructions: [{ programAddress: program, accounts: [{ address: payer as Address, isSigner: true, isWritable: true }], data: Uint8Array.of(1) }] }),
+    review: { simulation: { contextSlot: 1n, unitsConsumed: 1n }, expectedWrites: [] }, reviewHash: 'r' };
+  assert.equal((await prepareComposite(p, 1)).kind, 'create');
+  verdict = { refused: new UnpriceableFeedError('BBB: pool paused, so MYIDX would get no first price. Choose other components. Nothing was sent.', { components: [feeds.BBB!] }) };
+  const e = await prepareComposite(p, 1).catch((x) => x);
+  assert.deepEqual([e.code, e.components], ['UNPRICEABLE', [feeds.BBB]]);
+  rootStep = null; verdict = {};
+}
+console.log('mode-7 paid steps built from the latest verdict: ok');
 
 // runPlan: a child-price step lands at `confirmed` (the index must follow within K slots), every other step at `finalized`.
 {

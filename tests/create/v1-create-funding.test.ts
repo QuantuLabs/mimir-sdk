@@ -14,7 +14,7 @@ import { SolCreationContext } from '../../src/create/creation-context.js';
 import { RENT_SYSVAR } from '../../src/create/helpers.js';
 import { USDC_QUOTE_MINT } from '../../src/create/helpers.js';
 import { makeBetaCaptureFixture } from '../fixtures/betaCaptureFixtures.js';
-import { firstPriceFeed, gateOr } from './first-price-sim.js';
+import { firstPriceComposite, firstPriceFeed, gateOr } from './first-price-sim.js';
 let next = 1;
 const rowVectors = async (rows: readonly { descriptor: { externalWidth: number } }[]) =>
     rows.map((r) => Array.from({ length: r.descriptor.externalWidth }, () => {
@@ -724,6 +724,66 @@ test('first-price caps reach the actual facade plans and reserve before any purc
   assert.deepEqual([retry.maxRefreshFeeLamports, retry.steps, retry.totalLamports], [1_000_000n, [{ kind: 'first-price', costLamports: 1_006_900n }], 1_006_900n]);
   store.get(registry)!.owner = TOKEN;
   await assert.rejects(feed(), { code: 'WRONG_OWNER' });
+});
+
+test('an index plan through the real journey and gate: a conditioned component is refused by address, a missing verdict is a named warning, each paid step uses the latest verdict', async (t) => {
+  const { store } = await classicCase(23);
+  const ids = [addr(60), addr(61)];
+  for (const id of ids) await classicAt(store, id);
+  const feeds = await Promise.all(ids.map(async (id) => (await V1.findMimirV1ClassicFeedPda(programId, id))[0] as string));
+  const { rpc } = await chain(store, 10_000n);
+  const Policy = await import('../../src/create/policy.js');
+  t.mock.module(new URL('../../src/create/policy.ts', import.meta.url).href, { namedExports: { ...Policy, MIMIR_MAINNET_COLLATERAL_MINT: cola,
+    MIMIR_MAINNET_DEPLOYMENT: { ...Policy.MIMIR_MAINNET_DEPLOYMENT, mimirProgramId: programId } } });
+  t.mock.module(new URL('../../src/v1/refresh.ts', import.meta.url).href, { namedExports: { ...await import('../../src/v1/refresh.js'),
+    mimirV1RowVectors: async (_c: unknown, rows: never) => rowVectors(rows) } });
+  t.mock.module(new URL('../../src/create/collateral-purchase.ts', import.meta.url).href, { namedExports: {
+    prepareCollateralPurchase: async () => { throw new Error('purchase boundary'); } } });
+  t.mock.method(globalThis, 'fetch', async (_url: unknown, init: { body: string }) => {
+    const { id, method, params } = JSON.parse(init.body);
+    const result = await (rpc as Record<string, (...a: unknown[]) => { send: () => Promise<unknown> }>)[method]!(...params).send();
+    return new Response(JSON.stringify({ jsonrpc: '2.0', id, result }, (_, v) => typeof v === 'bigint' ? Number(v) : v), { headers: { 'content-type': 'application/json' } });
+  });
+  // The index's own first-price simulation answers `index`; each component's goes to the fresh gate.
+  let index: (composite: Address) => object = () => ({});
+  const gate = rpc.simulateTransaction;
+  rpc.simulateTransaction = ((wire: string, c?: { accounts?: { addresses: readonly Address[] } }) => {
+    const at = c?.accounts?.addresses[0];
+    return at && !feeds.includes(at) ? { send: async () => ({ context: { slot: 1525n }, value: { err: null, logs: [], ...index(at) } }) } : gate(wire, c as never);
+  }) as never;
+  const X = await import('../../src/v1/layout/composite.js');
+  const conditioned = (rows: number) => (composite: Address) => {
+    const b = firstPriceComposite(composite);
+    b[X.CSP_STATUS] = 1; new DataView(b.buffer).setUint16(X.CSP_CONDITIONS, 1, true); b[X.CSP_CONDITIONED_ROWS] = rows;
+    return { accounts: [{ data: [Buffer.from(b).toString('base64'), 'base64'] }] };
+  };
+  const { planComposite, prepareComposite } = await import(new URL('../../src/create/facade.ts?gate', import.meta.url).href) as typeof import('../../src/create/facade.js');
+  const plan = () => planComposite({ payer, quote: 'USDC', rpc: 'http://127.0.0.1:1', ticker: 'PAIR', components: ids.map((feed) => ({ feed, quantity: '1' })) });
+  const refused = (e: { code?: string; retry?: string; message: string; components?: string[] }) => [e.code, e.retry, /: pool paused\. Choose other components\. Nothing was sent\.$/.test(e.message), e.components];
+  // Each conditioned row is refused by its own component's address, through the facade's error.
+  const named: string[][] = [];
+  for (const rows of [1, 2]) {
+    index = conditioned(rows);
+    const e = await plan().then(() => assert.fail('planned'), (x) => x);
+    assert.deepEqual(refused(e).slice(0, 3), ['UNPRICEABLE', 'never', true]);
+    named.push(e.components);
+  }
+  assert.deepEqual([named.flat().length, new Set(named.flat()).size, named.flat().every((f) => feeds.includes(f))], [2, 2, true]);
+  // No verdict: a payer without SOL marks the plan; any other reason is a named warning only.
+  index = () => ({ err: 'AccountNotFound' });
+  const payerless = await plan();
+  index = () => ({ accounts: [null] });
+  const blind = await plan();
+  const warned = (p: { warnings: string[] }, why: string) => p.warnings.includes(`first price not checked before payment: PAIR: ${why}`);
+  assert.deepEqual([payerless.unchecked, warned(payerless, 'its payer has no SOL to simulate it'), blind.unchecked, warned(blind, 'its simulation returned no account')],
+    ['PAIR: its payer has no SOL to simulate it', true, undefined, true]);
+  // Once funded, the paid step is built from its latest verdict: priced, it reaches the purchase; refused, it stops before it.
+  assert.equal(payerless.steps[0]!.kind, 'buy-cola');
+  index = () => ({ accounts: [{ data: [Buffer.from(firstPriceComposite(payerless.feed as Address)).toString('base64'), 'base64'] }] });
+  await assert.rejects(prepareComposite(payerless, 0), /purchase boundary/);
+  index = conditioned(1);
+  const e = await prepareComposite(payerless, 0).then(() => assert.fail('prepared'), (x) => x);
+  assert.deepEqual(refused(e), ['UNPRICEABLE', 'never', true, [named[0]![0]]]);
 });
 
 it('S3 the facade plan reads its tariff from the AdminConfig account, and the split starts on that full-purchase plan', async () => {

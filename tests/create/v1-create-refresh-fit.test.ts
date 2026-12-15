@@ -265,8 +265,9 @@ it('the first-price gate refuses a Classic whose CREATE + first refresh is not F
   r.simulateTransaction = simulated({ err: { InstructionError: [d.core.length, { Custom: 15 }] }, logs: [] });
   const named = await d.gate().catch((e: Error) => e) as Error;
   expect([named.message, named.cause]).toEqual(['FIT: its first price fails (StaleSourceActivity). Choose other pools. Nothing was sent.', `{"InstructionError":[${d.core.length},{"Custom":15}]}`]);
+  // A simulation that returns no post-state gives no verdict: a named warning, not a refusal.
   r.simulateTransaction = simulated({ err: null, accounts: [null] });
-  await expect(d.gate()).rejects.toMatchObject({ code: 'SIMULATION_FAILED' });
+  await expect(d.gate()).resolves.toMatchObject({ unchecked: 'FIT: its simulation returned no account' });
   r.simulateTransaction = simulated({ err: { InstructionError: [d.core.length - 1, { Custom: 1 }] }, logs: [] });
   await expect(d.gate()).resolves.toMatchObject({ instruction: { data: expect.any(Uint8Array) }, rows: 2 });
   expect(rpc.sendTransaction).not.toHaveBeenCalled();
