@@ -26,8 +26,8 @@ const cjsSdk = createRequire(import.meta.url)("@quantulabs/mimir-sdk/advanced") 
   unknown
 >;
 for (const [format, root] of [["ESM", await import("@quantulabs/mimir-sdk")], ["CJS", createRequire(import.meta.url)("@quantulabs/mimir-sdk")]] as const) {
-  if (Object.keys(root).filter((k) => k !== "default" && k !== "__esModule").sort().join() !== "Mimir,MimirError") {
-    throw new Error(`${format} root must export exactly Mimir and MimirError`);
+  if (Object.keys(root).filter((k) => k !== "default" && k !== "__esModule").sort().join() !== "Mimir,MimirError,browserSessionStore,memorySessionStore") {
+    throw new Error(`${format} root must export exactly Mimir, MimirError, browserSessionStore and memorySessionStore`);
   }
 }
 for (const [format, entry] of [["ESM", await import("@quantulabs/mimir-sdk/create")], ["CJS", createRequire(import.meta.url)("@quantulabs/mimir-sdk/create")]] as const) {
