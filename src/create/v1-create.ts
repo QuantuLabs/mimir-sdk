@@ -733,22 +733,28 @@ type Verdict = Readonly<{ component: Address; refused?: string; cause?: string; 
 /**
  * One existing component's own refresh, simulated. `embedded`: the index refreshes the row itself under its own limits, so the row's pool
  * must be unconditioned and priced, its confidence and spread within the index limits; the feed's own cap, converter and status do not
- * apply, and a refresh that fails while carrying that converter leaves the row unchecked. A sampled row starts empty in a new index. A non-DUAL Raydium
- * CPMM native row with a measured window is priced as its feed publishes it, so that publication (its row, not its quote) is judged as
- * below. `snapshot` (a child read through its published price) and `converter` (the index's SOL/quote feed): the published price must be
+ * apply, and a refresh that fails, cannot be built or publishes degraded while carrying that converter leaves the row unchecked. A sampled row
+ * starts empty in a new index. A non-DUAL Raydium CPMM native row with a measured window is priced as its feed publishes it, so that publication
+ * (its row, not its quote) is judged as below. `snapshot` (a child read through its published price) and `converter` (the index's SOL/quote feed): the published price must be
  * fresh, and within the index limits (`mimirV1Mode7ChildOverLimit`; a converter's interval is not one of them).
  */
 async function componentVerdict(deps: V1CreationDependencies, args: PrepareCompositeFeedArgs, f: ReturnType<typeof decodeV1ClassicFeed>, registry: Address,
   feeLamports: number, policy: Limits, read: 'embedded' | 'snapshot' | 'converter'): Promise<Verdict> {
   const who = decodeV1Ticker(f.definition.ticker) ?? f.selfAddress, rows = f.rows.length + (f.converter?.rows.length ?? 0), component = f.selfAddress;
   const embedded = read === 'embedded', d = f.rows[0]!.descriptor;
+  const conversion = embedded && f.converter ? ` with its own SOL conversion, which ${args.ticker} does not read` : '';
   if (embedded && d.mode === V1Layout.MODE_SAMPLED_INTERVAL) {
     return { component, refused: `${who}: its pool is read as a sampled interval, which starts empty in a new index and needs at least 2 minutes of samples before a price` };
   }
-  const bytes = await simulateFirstPrice(deps, who, args.authority, [], await childRefresh(deps, f, registry, feeLamports, args.authority), rows, f.selfAddress)
+  let refresh: Awaited<ReturnType<typeof childRefresh>>;
+  try { refresh = await childRefresh(deps, f, registry, feeLamports, args.authority); } catch (error) {
+    if (!conversion) throw error;
+    return { component, unchecked: `${who}: its refresh cannot be built (${error instanceof Error ? error.message : String(error)})${conversion}` };
+  }
+  const bytes = await simulateFirstPrice(deps, who, args.authority, [], refresh, rows, f.selfAddress)
     .catch((error: unknown) => {
       if (!(error instanceof UnpriceableFeedError)) throw error;
-      if (embedded && f.converter) return { unchecked: `${refusalWords(error).replace(`${who}: `, '')} with its own SOL conversion, which ${args.ticker} does not read` };
+      if (conversion) return { unchecked: `${refusalWords(error).replace(`${who}: `, '')}${conversion}` };
       if (!error.retry) return { refused: refusalWords(error), cause: error.cause as string | undefined };
       throw new UnpriceableFeedError(error.message, { cause: error.cause, components: [component], retry: error.retry });
     });
@@ -765,8 +771,8 @@ async function componentVerdict(deps: V1CreationDependencies, args: PrepareCompo
   }
   if (embedded ? p[V1Layout.OFFSET_STATUS] !== 0 && p[V1Layout.OFFSET_LB_SOURCES]! & 1 : p[V1Layout.OFFSET_STATUS] !== 0 || p[V1Layout.OFFSET_QUOTE_STATUS] !== 0
     || u64(p, V1Layout.OFFSET_SNAPSHOT_SLOT) === 0n) {
-    const why = classicNoPrice(after, () => who);
-    return { component, refused: why.rows.join('; ') || `${who}: its price is not fresh now`, cause: `${why.detail}, quote status ${p[V1Layout.OFFSET_QUOTE_STATUS]}` };
+    const why = classicNoPrice(after, () => who), words = why.rows.join('; ') || `${who}: its price is not fresh now`;
+    return conversion ? { component, unchecked: words + conversion } : { component, refused: words, cause: `${why.detail}, quote status ${p[V1Layout.OFFSET_QUOTE_STATUS]}` };
   }
   const price = u128(p, V1Layout.OFFSET_PRICE_X64), spot = read === 'converter';
   const over = mimirV1Mode7ChildOverLimit({ priceX64: price, lowerX64: spot ? price : u128(p, V1Layout.OFFSET_PRICE_LOWER_X64), upperX64: spot ? price : u128(p, V1Layout.OFFSET_PRICE_UPPER_X64),

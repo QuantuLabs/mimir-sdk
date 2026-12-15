@@ -942,12 +942,12 @@ it('an embedded row whose pool ring was never priced names the condition its sta
 });
 
 /** A two-component index of one-row feeds, `edit`ed, whose own first price is too large to simulate: each component is judged alone. */
-async function splitIndex(quoteMint: Address, files: readonly string[], edit: (bytes: Uint8Array, i: number) => void = () => {}) {
+async function splitIndex(quoteMint: Address, files: readonly string[], edit: (bytes: Uint8Array, i: number) => void = () => {}, vectors = rowVectors) {
   const store = new Map<Address, Acc>(), feeds: Address[] = [];
   for (const [i, file] of files.entries()) { const feed = await classicAt(store, file, addr(85 + i)); edit(store.get(feed)!.data, i); feeds.push(feed); }
   const rpc = await chain(store);
   await asTreasury(store);
-  const d = await draftV1Composite(deps(rpc), { authority: payer, ticker: 'PAIR', quoteMint, displayName: '', policy: compositePolicy,
+  const d = await draftV1Composite(Object.assign(deps(rpc), { rowVectors: vectors }), { authority: payer, ticker: 'PAIR', quoteMint, displayName: '', policy: compositePolicy,
     components: files.map((_, i) => ({ feedId: addr(85 + i), quantityX64: 1n << 64n })) } as never);
   expect(d.mode7).toBe(false);
   const simulate = await d.gate(), r = rpc as unknown as { simulateTransaction: unknown };
@@ -966,6 +966,31 @@ it('an embedded SOL-quoted feed is not refused or retried for its own SOL conver
   const unchecked = (words: string) => ({ unchecked: `WIF: its first price fails (${words}) with its own SOL conversion, which PAIR does not read`, split: true });
   expect([await outcome({ err: { InstructionError: [0, { Custom: 35 }] } }), await outcome({ err: { InstructionError: [0, { Custom: 15 }] } })])
     .toEqual([unchecked('FeedConfigNotActive'), unchecked('StaleSourceActivity')]);
+});
+
+it('an embedded SOL-quoted measured Raydium CPMM row is not refused for its own SOL conversion, which the index does not read: degraded with it, or unreadable, it is named unchecked', async () => {
+  // Its own converter row is a CLMM mode-2 row, as the SOL feed's; the second feed's pool is read native-bounded.
+  const L = V1.V1Layout, primary = L.CLASSIC_ROWS + L.ROW_DESCRIPTOR, conv = primary + L.SOURCE_ROW_LEN + L.CONVERTER_FIXED_LEN;
+  const configure = (b: Uint8Array, i: number) => { b[conv + L.D_MODE] = 2; b[conv + L.D_ADAPTER_TYPE] = 1; b[conv + L.D_ADAPTER_VERSION] = 0; if (i) b[primary + L.D_MODE] = L.MODE_NATIVE_BOUNDED; };
+  let unreadable = false;
+  const { feeds, outcome } = await splitIndex(SOL, ['sol_quoted_cpmm_m0', 'sol_quoted_cpmm_m0'], configure, async (rows, m, o) =>
+    unreadable && rows.length > 1 && (rows[0]!.descriptor as { mode?: number }).mode === L.MODE_NATIVE_BOUNDED ? Promise.reject(new Error('account not found')) : rowVectors(rows, m, o));
+  /** Its own publication: its pool fresh with a measured window; its SOL conversion paused (status 1, every row marked) or not. */
+  const published = (paused: boolean) => {
+    const b = new Uint8Array(readFileSync('tests/fixtures/layout_v1/classic/sol_quoted_cpmm_m0.bin')), v = new DataView(b.buffer);
+    b.set(getAddressEncoder().encode(feeds[1]!), 48); b.set(getAddressEncoder().encode(addr(86)), 16); configure(b, 1);
+    const f = V1.decodeV1ClassicFeed(b), ring = ringWith(MAINNET_RING);
+    ring[L.RING_OFFSET_WINDOW_FLAGS] = 3; b.set(ring, f.rows[0]!.ring.byteOffset); b.set(ringWith(MAINNET_RING, { cond: paused ? 1 : 0 }), f.converter!.rows[0]!.ring.byteOffset);
+    b[L.OFFSET_STATUS] = paused ? 1 : 0; v.setUint16(L.OFFSET_LB_CONDITIONS, paused ? 1 : 0, true); b[L.OFFSET_LB_SOURCES] = paused ? 1 : 0; v.setBigUint64(L.OFFSET_SNAPSHOT_SLOT, 9n, true);
+    for (const at of [L.OFFSET_PRICE_X64, L.OFFSET_PRICE_LOWER_X64, L.OFFSET_PRICE_UPPER_X64]) { v.setBigUint64(at, 0n, true); v.setBigUint64(at + 8, 1n, true); }
+    v.setUint16(L.OFFSET_CONFIDENCE_BPS, 10, true); v.setUint16(L.OFFSET_DISPERSION_BPS, 0, true);
+    return { err: null, accounts: [{ data: [Buffer.from(b).toString('base64'), 'base64'] }] };
+  };
+  const got = [await outcome(published(false)), await outcome(published(true))];
+  unreadable = true;
+  got.push(await outcome(published(false)));
+  const unchecked = (words: string) => ({ unchecked: `WIF: ${words} with its own SOL conversion, which PAIR does not read`, split: true });
+  expect(got).toEqual([{ split: true }, unchecked('pool paused'), unchecked('its refresh cannot be built (account not found)')]);
 });
 
 it('an embedded Raydium CPMM native row with a measured window is judged as its own feed publishes it, which the index reads: not fresh or over the index limits, it is refused', async () => {
