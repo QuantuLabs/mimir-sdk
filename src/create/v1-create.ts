@@ -129,7 +129,7 @@ async function reviewed(deps: V1CreationDependencies, a: Readonly<{ kind: 'class
   const gated = await a.gate?.(), unchecked = gated?.unchecked ? { unchecked: gated.unchecked } : {};
   const first = gated?.instruction ? { instruction: gated.instruction, rows: gated.rows! } : undefined;
   if (a.funding) await requireFunding(deps, a.funding, { draftHash, feedId: a.feedId, resolvedVariant: a.variant, ...a.firstPriceCost,
-    selectedPools: a.selectedPools ?? undefined, ...unchecked }, [{ core: a.core, specs: a.specs, protocolFeeLamports: a.protocolFeeLamports ?? 0n }], contextSlot, a.coherence, a.tolerance);
+    selectedPools: a.selectedPools ?? undefined, ...unchecked, ...(first ? {} : { splitFirstPrice: true }) }, [{ core: a.core, specs: a.specs, protocolFeeLamports: a.protocolFeeLamports ?? 0n }], contextSlot, a.coherence, a.tolerance);
   const review = (memo?: string, merged?: FirstPrice) => prepareReview({ dependencies: deps, contextSlot, strictSimulation: true, draftHash, plan, step, instructions: a.core,
     specs: a.specs, target, ...(memo ? { callerPrefix: { instructions: [mediaMemoInstruction(memo)], maxAuthorityDebitLamports: 0n } } : {}),
     ...(merged ? { firstPrice: { instructions: [merged.instruction] }, refreshRows: merged.rows } : {}) });
@@ -208,7 +208,7 @@ async function fundingCosts(deps: V1CreationDependencies, authority: Address, st
 
 async function requireFunding(deps: V1CreationDependencies, args: Pick<PrepareSimpleFeedArgs, 'authority' | 'creatorCollateralTokenAccount' |
   'allowCollateralFunding' | 'estimateFundingCosts' | 'fullCollateralPurchase'>,
-  facts: Pick<ConstructorParameters<typeof MimirBetaCollateralRequiredError>[0], 'draftHash' | 'feedId' | 'resolvedVariant' | 'selectedPools' | 'compositeJourney' | 'maxRefreshFeeLamports' | 'refreshRows' | 'unchecked'>,
+  facts: Pick<ConstructorParameters<typeof MimirBetaCollateralRequiredError>[0], 'draftHash' | 'feedId' | 'resolvedVariant' | 'selectedPools' | 'compositeJourney' | 'maxRefreshFeeLamports' | 'refreshRows' | 'unchecked' | 'splitFirstPrice'>,
   steps: readonly FundingStep[], minSlot: bigint, coherence: FundingFrame, tolerance?: string): Promise<MimirBetaFundingCosts | null> {
   if (!args.allowCollateralFunding) return null;
   coherence?.assert();
@@ -405,8 +405,9 @@ async function assertV1ClassicRefreshFits(deps: V1CreationDependencies, args: Pr
   const interval = args.recipes?.some((recipe) => isMimirClassicIntervalRecipe(recipe)) ?? false;
   return Object.assign(async (): Promise<Gated> => {
     const lend: Lend = { mint: colaMintOf(v1.plan.instructions), amountRaw: args.ticker.length === 1 ? 0n : v1.colaAmountRaw };
-    const unchecked = await assertFirstPriceFresh(deps, args, v1, instruction, rows, lend, () => assertSplitFirstPriceFresh(deps, args, v1, solFeed, lend, coherence, reads));
-    return { ...(interval ? {} : { instruction, rows }), ...(unchecked ? { unchecked } : {}) };
+    let split = false;
+    const unchecked = await assertFirstPriceFresh(deps, args, v1, instruction, rows, lend, () => { split = true; return assertSplitFirstPriceFresh(deps, args, v1, solFeed, lend, coherence, reads); });
+    return { ...(interval || split ? {} : { instruction, rows }), ...(unchecked ? { unchecked } : {}) };
   }, { refresh: instruction });
 }
 
@@ -528,7 +529,8 @@ async function simulateFirstPrice(deps: V1CreationDependencies, ticker: string, 
 /** C5: the Classic's first price must be Fresh (status 0, a snapshot slot and a non-zero mantissa); otherwise each row and limit is named. */
 async function assertFirstPriceFresh(deps: V1CreationDependencies, args: PrepareSimpleFeedArgs, v1: V1Creation,
   refresh: MimirBetaInstruction, rowCount: number, lend: Lend, split: () => Promise<string | undefined>): Promise<string | undefined> {
-  const bytes = await simulateFirstPrice(deps, args.ticker, args.authority, v1.plan.instructions, refresh, rowCount, v1.feed, lend);
+  const memo = (args as PrepareSimpleFeedArgs & { mediaMemoSha?: string }).mediaMemoSha;
+  const bytes = await simulateFirstPrice(deps, args.ticker, args.authority, [...memo ? [mediaMemoInstruction(memo)] : [], ...v1.plan.instructions], refresh, rowCount, v1.feed, lend);
   if (bytes === 'split') return split();
   if (!(bytes instanceof Uint8Array)) return `${args.ticker}: ${bytes.unchecked}`;
   const no = notFresh(decodeV1ClassicFeed(bytes, v1.feed), args.ticker, v1.policy, (row) => `${args.ticker} · ${rowLabel(row)}`);

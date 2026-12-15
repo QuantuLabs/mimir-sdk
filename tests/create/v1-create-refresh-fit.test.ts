@@ -18,7 +18,7 @@ import { firstPriceFeed, freshFirstPrice, slotSamples } from './first-price-sim.
 const { medianX64, readPoolPrices, USDC_QUOTE_MINT } = Helpers;
 
 const seen = { widths: [] as number[][], solRows: 1, fail: null as Error | null,
-  malformed: null as string | null, buildFail: false, compiles: 0, noPrices: false, tooLarge: null as readonly object[] | null };
+  malformed: null as string | null, buildFail: false, compiles: 0, noPrices: false, tooLarge: null as readonly object[] | ((ix: { programAddress: string; data: Uint8Array }) => boolean) | null };
 const at = (path: string) => new URL(path, import.meta.url).href;
 mock.module(at('../../src/create/helpers.ts'), { namedExports: { ...Helpers,
   readPoolPrices: (...args: Parameters<typeof Helpers.readPoolPrices>) => seen.noPrices ? Promise.resolve(new Map()) : Helpers.readPoolPrices(...args) } });
@@ -34,7 +34,8 @@ mock.module(at('../../src/v1/build.ts'), { namedExports: { ...Build, buildMimirV
 } } });
 mock.module(at('../../src/beta/transactionV1.ts'), { namedExports: { ...TxV1, compileMimirBetaTransactionV1: (...args: Parameters<typeof TxV1.compileMimirBetaTransactionV1>) => {
   seen.compiles++;
-  if (seen.tooLarge && args[0].instructions.some((ix) => seen.tooLarge!.includes(ix))) return Promise.reject(new MimirBetaError('TRANSACTION_TOO_LARGE', 'too large'));
+  const tooLarge = seen.tooLarge;
+  if (tooLarge && args[0].instructions.some((ix) => typeof tooLarge === 'function' ? tooLarge(ix as never) : tooLarge.includes(ix))) return Promise.reject(new MimirBetaError('TRANSACTION_TOO_LARGE', 'too large'));
   return TxV1.compileMimirBetaTransactionV1(...args);
 } } });
 let next = 1;
@@ -335,7 +336,8 @@ it('a split creation refuses where the fused first price would, before CREATE: e
   wires.length = 0;
   r.simulateTransaction = answers([{ err: { InstructionError: [0, { Custom: 1 }] } }, firstPrice(d.v1.feed)], wires);
   const unchecked = await d.gate().finally(() => { seen.tooLarge = null; });
-  expect([unchecked.rows, wires.length, unchecked.unchecked?.startsWith(`${name(args, 0)}: its CREATE fails in simulation ({"Custom":1})`)]).toEqual([2, 2, true]);
+  expect([unchecked.instruction, unchecked.rows, wires.length, unchecked.unchecked?.startsWith(`${name(args, 0)}: its CREATE fails in simulation ({"Custom":1})`)])
+    .toEqual([undefined, undefined, 2, true]);
 });
 
 it('no purchase before a verdict: the first price is simulated before the collateral purchase, the tariff lent in the simulation only', async () => {
@@ -360,8 +362,13 @@ it('no purchase before a verdict: the first price is simulated before the collat
   expect([refused instanceof UnpriceableFeedError, (refused as Error).message.endsWith(': pool paused. Choose other pools. Nothing was sent.')]).toEqual([true, true]);
   expect(calls.map((x) => x.lent)).toEqual([false, true]);
   post = firstPrice(d.v1.feed);
-  const priced = await prepareV1SimpleFeed({ deployment, rpc, ...reach } as never, funded).catch((e: unknown) => e) as MimirBetaError & { unchecked?: string };
-  expect([priced.code, priced.unchecked]).toEqual(['COLLATERAL_REQUIRED', undefined]);
+  const priced = await prepareV1SimpleFeed({ deployment, rpc, ...reach } as never, funded).catch((e: unknown) => e) as MimirBetaError & { unchecked?: string; splitFirstPrice?: boolean };
+  expect([priced.code, priced.unchecked, priced.splitFirstPrice]).toEqual(['COLLATERAL_REQUIRED', undefined, undefined]);
+  // CREATE and the first price too large together: the funding facts say the first price takes its own transaction, as the CREATE step will.
+  const create = d.core.filter((ix) => ix.programAddress === programId);
+  seen.tooLarge = (ix) => create.some((c) => c.programAddress === ix.programAddress && Buffer.from(c.data).equals(Buffer.from(ix.data)));
+  const apart = await prepareV1SimpleFeed({ deployment, rpc, ...reach } as never, funded).catch((e: unknown) => e).finally(() => { seen.tooLarge = null; }) as MimirBetaError & { splitFirstPrice?: boolean };
+  expect([apart.code, apart.splitFirstPrice]).toEqual(['COLLATERAL_REQUIRED', true]);
   holders = [];
   const unchecked = await prepareV1SimpleFeed({ deployment, rpc, ...reach } as never, funded).catch((e: unknown) => e) as MimirBetaError & { unchecked?: string };
   expect([unchecked.code, unchecked.unchecked]).toEqual(['COLLATERAL_REQUIRED', 'FIT: its CREATE fails in simulation ({"Custom":1}); no COLA account could lend the tariff to its simulation']);

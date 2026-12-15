@@ -140,7 +140,7 @@ it('(b2) a pair out of compute at the first-price gate is no verdict: today\'s 2
   const { calls, spy } = capture((a) => { if (a.firstPrice) throw new Sim({ instructionIndex: 1, customCode: null, programId: null, outerProgramId: null, mimirTag: null,
     rejection: null, logs: ['Program x failed: exceeded CUs meter at BPF instruction'], errorKind: 'InstructionError' }); });
   await prepareV1SimpleFeed(deps(rpc), args as never).finally(() => spy.mockRestore());
-  expect(calls.map((c) => !!c.firstPrice)).toEqual([true, false]);
+  expect(calls.map((c) => !!c.firstPrice)).toEqual([false]);
 });
 
 it('(c) an interval recipe gets no first-price suffix', async () => {

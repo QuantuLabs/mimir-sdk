@@ -18,7 +18,7 @@ Your program must check the feed itself. The cookbook's Pinocchio program, [`pro
 
 1. **Owner and identity.** The feed account is owned by the Mimir program (`hBYrGHXVCQsnduDERkVnViCXNYawpHCvN5y3GsMiMiR`) and is not a signer. A token feed starts with `MIMIRSNP`. Its address is the PDA `["feed_snapshot", feed_id]` of the Mimir program, with `feed_id` the 32 bytes at offset 16.
 2. **Pin.** When you first bind a feed, store `(feed, generation)`; both come from `getPrice` in `/advanced`. Refuse any other feed later.
-3. **Refresh in this transaction.** Load the Instructions sysvar. With k feeds, the instructions at relative positions −k..−1 are Mimir refreshes, in the order given to `withFreshPrice`. For a token feed: program id = Mimir, first data byte = `89`, account 0 = the feed.
+3. **Refresh in this transaction.** Load the Instructions sysvar. With k feeds, the instructions at relative positions −k..−1 are Mimir refreshes, in the order given to `withFreshPrice` (a child listed after its index comes just before that index). For a token feed: program id = Mimir, first data byte = `89`, account 0 = the feed.
 4. **Fresh now.** Read `Clock::get()?.slot`. Accept the price only if the revision is non-zero, the status byte is `0`, the quote status is `0`, the routeability byte is below `4`, `valid_from_slot ≤ slot ≤ valid_until_slot`, and the lower bound is non-zero. Otherwise refuse (the cookbook returns `NOT_FRESH`).
 5. **Use the bound that protects you.** The cookbook lender values collateral at the lower bound (Q64.64).
 

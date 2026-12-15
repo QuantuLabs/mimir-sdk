@@ -210,6 +210,27 @@ console.log('create facade listed pools keep their status: ok');
 }
 console.log('create facade refused mix names its rows: ok');
 
+// A paid plan lists the steps the creation signs: CREATE and the first price apart when they do not fit one transaction together.
+{
+  const listed = ['FeRhUAxoURTqJDC5XhW7dHmRr38skVyXMGcuptLBWNaD', 'FnzKY6x7entQ1eR3D225dQyT7ybfka4PskBMQhb8L3CC'];
+  const pools = [{ pool: listed[0], family: 'pumpswap', baseMint: other, creation: { adapterType: 6, adapterVersion: 0 } },
+    { pool: listed[1], family: 'meteora-dlmm', baseMint: other, creation: { adapterType: 3, adapterVersion: 0 } }];
+  split = async (_r: never, _b: never, _q: never, _p: never, statuses: unknown[]) => { statuses.push(...pools.map((p) => ({ pool: p.pool, venue: null, status: 'eligible' }))); return pools; };
+  globalThis.fetch = (async (_u: unknown, init: { body: string }) => JSON.parse(init.body).method === 'getMultipleAccounts' ? mintRead(init.body)
+    : Response.json({ jsonrpc: '2.0', id: JSON.parse(init.body).id, result: { context: { slot: 1 }, value: null } })) as never;
+  const { MimirBetaCollateralRequiredError } = await import('../../src/beta/errors.js');
+  const facts = { authority: payer, mint: other, tokenAccount: payer, decimals: 6, requiredAmountRaw: 15_000_000_000n, balanceRaw: 0n, shortfallRaw: 15_000_000_000n,
+    accountMissing: false, observedSlot: 1n, draftHash: 'd', feedId: payer, maxRefreshFeeLamports: 30n, refreshRows: 2,
+    fundingCosts: { observedSlot: 1n, identityLamports: 0n, accountRentLamports: 1_000n, networkFeeLamports: 5_000n, protocolFeeLamports: 0n, totalLamports: 6_000n } };
+  for (const [apart, kinds] of [[false, ['buy-cola', 'create+price']], [true, ['buy-cola', 'create', 'first-price']]] as const) {
+    refuse = new MimirBetaCollateralRequiredError({ ...facts, ...(apart ? { splitFirstPrice: true } : {}) } as never);
+    const p = await prepareFeed({ payer, ticker: 'ABC', baseMint: other, quote: 'USDC', pools: listed, rpc: 'http://127.0.0.1:1' });
+    assert.deepEqual([p.steps.map((s) => s.kind), p.prompts, p.totalLamports === p.steps.reduce((t, s) => t + s.costLamports, 0n)], [kinds, kinds.length, true]);
+  }
+  refuse = null; globalThis.fetch = fetched; split = eligible;
+}
+console.log('create facade paid plan lists the signed steps: ok');
+
 // Raydium AMM v4's current point beside Orca, Raydium CLMM and Meteora DLMM spot pools plans, in either order, with 10,000 for the point
 // and 3,333 per spot pool: the point represents Raydium, so it holds 6000 bps of the published cohort.
 {

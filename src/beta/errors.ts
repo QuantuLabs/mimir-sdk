@@ -204,6 +204,8 @@ export interface MimirBetaCollateralFundingFacts {
   readonly compositeJourney?: MimirBetaCompositeJourneyPreviewV1;
   /** Why no simulation gave a first-price verdict before this payment, in words; absent when one did. */
   readonly unchecked?: string;
+  /** CREATE and the first price go in two transactions: they do not fit one together. */
+  readonly splitFirstPrice?: boolean;
 }
 
 export interface MimirBetaFundingCosts {
@@ -234,6 +236,7 @@ export class MimirBetaCollateralRequiredError extends MimirBetaError implements 
   readonly selectedPools?: readonly MimirBetaEligiblePool[];
   readonly compositeJourney?: MimirBetaCompositeJourneyPreviewV1;
   readonly unchecked?: string;
+  readonly splitFirstPrice?: boolean;
 
   constructor(facts: MimirBetaCollateralFundingFacts) {
     super("COLLATERAL_REQUIRED", "creator collateral balance cannot cover remaining activation burns", facts.tokenAccount);
@@ -256,6 +259,7 @@ export class MimirBetaCollateralRequiredError extends MimirBetaError implements 
     if (facts.selectedPools !== undefined) this.selectedPools = frozenCopy(facts.selectedPools);
     if (facts.compositeJourney !== undefined) this.compositeJourney = frozenCopy(facts.compositeJourney);
     if (facts.unchecked !== undefined) this.unchecked = facts.unchecked;
+    if (facts.splitFirstPrice !== undefined) this.splitFirstPrice = facts.splitFirstPrice;
     Object.freeze(this);
   }
 }

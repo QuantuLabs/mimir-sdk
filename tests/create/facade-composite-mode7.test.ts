@@ -216,7 +216,7 @@ console.log('mode-7 unchecked plan refused at its paid steps once funded: ok');
   const steps = [{ kind: 'child-price', costLamports: 1n }, { kind: 'first-price', costLamports: 1n }];
   const r = await runPlan({ feed: signer, args: { payer: signer, rpc: 'http://127.0.0.1:1' }, steps } as never,
     async (_p, index) => ({ kind: steps[index]!.kind, index, transaction: txs[index]!, review: {} as never }) as never,
-    { sign: await keyPairSigner(pair), rebroadcastMs: 60_000, onStep: (e) => { if (e.state === 'finalized') landedAt.push(`${e.kind}:${last}`); } }, ['createComposite', 'planComposite']);
-  assert.deepEqual([r.signatures.map((s) => s.kind), landedAt], [['child-price', 'first-price'], ['child-price:confirmed', 'first-price:finalized']]);
+    { sign: await keyPairSigner(pair), rebroadcastMs: 60_000, onStep: (e) => { if (e.state === 'confirmed' || e.state === 'finalized') landedAt.push(`${e.kind}:${e.state}:${last}`); } }, ['createComposite', 'planComposite']);
+  assert.deepEqual([r.signatures.map((s) => s.kind), landedAt], [['child-price', 'first-price'], ['child-price:confirmed:confirmed', 'first-price:finalized:finalized']]);
   console.log('mode-7 child-price awaited at confirmed, others at finalized: ok');
 }

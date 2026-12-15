@@ -85,7 +85,7 @@ export class MimirError extends Error {
   readonly signatures?: StepReceiptJson[];
   /** Session route: the session wallet's address; `resumeSessions()` finishes or refunds it. */
   readonly session?: string;
-  /** An index refusing some of its components (`COMPOSITE_CHILD_MULTI_ROW`, a size code, `INVALID_INPUT`): their feed addresses. */
+  /** An index refusing some of its components (`COMPOSITE_CHILD_MULTI_ROW`, `UNPRICEABLE`, a size code, `INVALID_INPUT`): their feed addresses. */
   readonly components?: readonly string[];
   /** A classic feed too large to create (`CREATION_TOO_LARGE`): the pool to remove first. */
   readonly pools?: readonly string[];

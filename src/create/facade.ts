@@ -87,8 +87,9 @@ export type StepReview = { debitLamports: bigint; networkFeeLamports: bigint; ma
 export type StepToSign = { kind: StepKind; index: number; transaction: MimirBetaUnsignedTransaction; review: StepReview };
 type PreparedStep = StepToSign & { prepared?: MimirBetaPreparedStep; remainingFirstPriceLamports?: bigint };
 export type SignStep = (step: StepToSign) => Promise<Uint8Array>;
+/** A landed step reports the commitment it was awaited at: `confirmed` for a `child-price` step (the index follows within its component window), else `finalized`. */
 export type StepEvent = { kind: StepKind; state: 'prepared' | 'signed' | 'sent' | 'expired'; signature?: string; index?: number; of?: number }
-  | { kind: StepKind; state: 'finalized'; signature: string; slot: bigint; index?: number; of?: number };
+  | { kind: StepKind; state: 'confirmed' | 'finalized'; signature: string; slot: bigint; index?: number; of?: number };
 /** `pending`: a step was sent but its outcome is unknown (RPC unreachable); call `planFeed` again later to resume. `signatures` holds every sent step (slot 0n: not confirmed). */
 export type FeedReceipt = { state: 'ready' | 'failed' | 'pending'; feed: string; signatures: { kind: StepKind; signature: string; slot: bigint; lastValidBlockHeight?: string; sentSlot?: string }[]; price: Price | null; error?: MimirError };
 
@@ -432,7 +433,7 @@ async function prepareFeedRaw(args: FeedArgs): Promise<FeedPlan> {
   const feedId = facts.feedId!, [feed] = await findMimirV1ClassicFeedPda(MIMIR_MAINNET_DEPLOYMENT.mimirProgramId, feedId);
   const ataRent = facts.accountMissing ? await readRentExemptLamports(c.rpc as never, 165n) : 0n;
   const steps: PlannedStep[] = [{ kind: 'buy-cola', costLamports: networkFee(49_000) + ataRent },
-    { kind: 'create+price', costLamports: (facts.fundingCosts?.totalLamports ?? 0n) + firstPrice }];
+    ...creationSteps(facts.fundingCosts?.totalLamports ?? 0n, firstPrice, !facts.splitFirstPrice)];
   const warnings = [...mixed, ...pools.flatMap((p, i) => p.recipes.find((r) => r.recipe === chosen[i])?.marketEligible ? []
       : [`${p.venue} ${p.pool}: ${chosen[i]} is not market-eligible (a 1-pool spot feed); native-bounded is, but may pause on a sharp jump`]),
     'totalLamports excludes the ticker tariff (tariffCola); the buy-cola review shows its SOL amount', FIRST_PRICE_ESTIMATE];
@@ -763,8 +764,9 @@ export async function runPlan<P extends RunnablePlan>(plan: P, prepare: (plan: P
       await opts.onStep?.({ kind: step.kind, state: 'signed', signature, ...at });
       inFlight = signature;
       sent = { kind: step.kind, signature, lastValidBlockHeight: String(step.transaction.lastValidBlockHeight), ...(sentSlot ? { sentSlot } : {}) };
+      const commitment = step.kind === 'child-price' ? 'confirmed' as const : 'finalized' as const;
       const { outcome, slot } = await submit(rpc, wsUrl, signed, signature, step.transaction.lastValidBlockHeight, patient, opts.rebroadcastMs,
-        () => opts.onStep?.({ kind: step.kind, state: 'sent', signature, ...at }), step.kind === 'child-price' ? 'confirmed' : 'finalized');
+        () => opts.onStep?.({ kind: step.kind, state: 'sent', signature, ...at }), commitment);
       if (outcome === 'timeout') fail('RPC', `${step.kind} ${signature}: outcome unknown`);
       if (outcome !== 'confirmed') inFlight = undefined;
       if (outcome !== 'confirmed') fail(outcome === 'expired' ? 'EXPIRED' : 'RPC', `${step.kind} ${signature} ${outcome}`);
@@ -772,7 +774,7 @@ export async function runPlan<P extends RunnablePlan>(plan: P, prepare: (plan: P
         retryOfSignature: null, signedMessage: admission.serializedMessage })]);
       signatures.push({ kind: step.kind, signature, slot });
       inFlight = sent = undefined;
-      await opts.onStep?.({ kind: step.kind, state: 'finalized', signature, slot, ...at });
+      await opts.onStep?.({ kind: step.kind, state: commitment, signature, slot, ...at });
     }
     const read = await rpc.getAccountInfo(plan.feed as Address, { commitment: 'finalized', encoding: 'base64' }).send();
     const data = read.value ? fromBase64(read.value.data[0]) : null;

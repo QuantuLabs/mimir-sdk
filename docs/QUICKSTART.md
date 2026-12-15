@@ -206,7 +206,7 @@ const instructions = [
 
 - Refreshes above 1,400,000 compute units throw `INVALID_INPUT`: split the feeds over several transactions.
 - Put these instructions in a Transaction V1 (`compileMimirBetaTransactionV1` in `/beta`, [ADVANCED.md](./ADVANCED.md)); an index with a SOL conversion needs its size. `mimir.sendWithFreshPrice` does all of it for you.
-- For an index, `refresh.pre` holds the component groups to send first. A component with a current-point or DUAL row is never in `pre`: its refresh is in `refresh.instructions`, just before the index refresh, since the index reads it only in the slot it was published.
+- For an index, `refresh.pre` holds the component groups to send first. A component with a current-point or DUAL row is never in `pre`: its refresh is in `refresh.instructions`, just before the index refresh, since the index reads it only in the slot it was published. Nor is a feed you list: `refresh.instructions` keeps the listed feeds in your order, a child listed after its index just before that index.
 
 ### What your program checks
 

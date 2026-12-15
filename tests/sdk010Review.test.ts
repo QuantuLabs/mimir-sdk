@@ -111,6 +111,37 @@ const fee = (r: { debitSol: string; networkFeeSol: string }) => Math.round((Numb
   }
 }
 
+// A requested child keeps its place in the last transaction, just before its index, while an unrequested one is refreshed first.
+{
+  const C = await import("../src/v1/layout/common.js"), K = await import("../src/v1/layout/classic.js"), { decodeV1CompositeFeed } = await import("../src/v1/decoders.js");
+  const two = fx("usdc_2src_clmm_orca.json"), INDEX = f.request.composite as string, A = clmm.request.feed as string, B = two.request.feed as string;
+  const data = Uint8Array.from(Buffer.from(f.accounts[INDEX].data, "base64"));
+  const at = decodeV1CompositeFeed(data).rows.map((r) => Buffer.from(data).indexOf(Buffer.from(r.source)) - C.ROW_SOURCE);
+  for (const [i, child] of [[0, A], [1, B]] as const) {
+    data[at[i]! + C.ROW_DESCRIPTOR + C.D_MODE] = C.MODE_CHILD_SNAPSHOT; data[at[i]! + C.ROW_DESCRIPTOR + C.D_ADAPTER_TYPE] = C.SOURCE_ADAPTER_MIMIR_CHILD;
+    data[at[i]! + C.ROW_DESCRIPTOR + C.D_EXTERNAL_WIDTH] = 1; data[at[i]! + C.ROW_SOURCE + K.SRC_OFFSET_ADAPTER_TYPE] = C.SOURCE_ADAPTER_MIMIR_CHILD;
+    data.set(bs58.decode(child), at[i]! + C.ROW_SOURCE + K.SRC_OFFSET_POOL_OR_MARKET);
+  }
+  const accounts: Record<string, { owner: string; executable: boolean; data: string }> = {
+    [INDEX]: { ...f.accounts[INDEX], data: Buffer.from(data).toString("base64") }, [A]: clmm.accounts[A], [B]: two.accounts[B] };
+  globalThis.fetch = (async (_: unknown, init: { body: string }) => {
+    const { params } = JSON.parse(init.body);
+    return new Response(JSON.stringify({ result: { context: { slot: f.slot }, value: params[0].map((k: string) => ({ ...accounts[k], data: [accounts[k]!.data, "base64"] })) } }));
+  }) as typeof fetch;
+  const { refreshInstructions } = await import("../src/easy/index.js");
+  const names = (ixs: readonly { readonly data: Uint8Array; readonly accounts: readonly { readonly address: string }[] }[]) =>
+    ixs.map((x) => `${x.data[0]}:${({ [INDEX]: "INDEX", [A]: "A", [B]: "B" } as Record<string, string>)[x.accounts[0]!.address]}`);
+  const alongside = [{ programAddress: "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr" as never, data: Uint8Array.of(1),
+    accounts: Array.from({ length: 59 }, (_, i) => ({ address: bs58.encode(Uint8Array.from({ length: 32 }, (_, j) => j === 0 ? i + 1 : 9)) as never, isSigner: false, isWritable: false })) }];
+  for (const feeds of [[A, INDEX], [INDEX, A]]) {
+    const r = await refreshInstructions(feeds, { payer: f.request.payer, rpc: "http://rpc", alongside });
+    assert.deepEqual([names(r.instructions), r.pre?.map(names)], [["89:A", "87:INDEX"], [["89:B"]]], feeds.join(","));
+  }
+  const wide = [{ ...alongside[0]!, accounts: [...alongside[0]!.accounts, { address: bs58.encode(new Uint8Array(32).fill(8)) as never, isSigner: false, isWritable: false }] }];
+  await assert.rejects(refreshInstructions([A, INDEX], { payer: f.request.payer, rpc: "http://rpc", alongside: wide }),
+    (e: { code?: string; retry?: string; size?: { keys: number; maxKeys: number } }) => e.code === "TRANSACTION_TOO_LARGE" && e.retry === "never" && e.size?.keys === 65 && e.size.maxKeys === 64);
+}
+
 // M-2: the skipSend step carries the « reduced security » label and the listed pools it does not use.
 {
   const t = await tx(93);

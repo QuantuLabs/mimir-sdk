@@ -61,16 +61,20 @@ const prepareRefresh = async (connection: Connection, program: string, account: 
 export async function refreshInstructions(feeds: string | readonly string[], opts: RefreshOptions): Promise<MimirRefresh> {
   const read = await readFeeds(typeof feeds === "string" ? [feeds] : feeds, opts);
   const connection = new Connection(read.rpc, "confirmed");
-  // A mode-7 index reads its children's snapshots: their own refreshes go first, even when a child is also listed after it.
+  // A mode-7 index reads its children's snapshots, refreshed before it. The given feeds keep their order in the last transaction, a child
+  // given after its index just before that index; the other children go first.
   const children = [...new Set(read.accounts.flatMap(mode7Children))], listed = new Map(read.accounts.map((a) => [a.address, a]));
   const missing = children.filter((c) => !listed.has(c)), fetched = missing.length ? (await readFeeds(missing, opts)).accounts : [];
   const kids = children.map((c) => listed.get(c) ?? fetched.find((a) => a.address === c)!);
   const unique = [...new Map([...kids, ...read.accounts].map((a) => [a.address, a])).values()];
   const prepared = await Promise.all(unique.map((account) => prepareRefresh(connection, read.program, account, opts.payer)));
-  const plan = () => planMimirV1ChildFirstRefresh(prepared.slice(0, kids.length).map((p) => [p.instruction]),
-    prepared.slice(kids.length).map((p) => p.instruction), opts.payer as Address, 64, opts.alongside, kids.map((k) => mimirV1PointChild(decodeV1ClassicFeed(k.data))));
+  const ix = new Map(unique.map((a, i) => [a.address, prepared[i]!.instruction])), order: string[] = [];
+  for (const a of read.accounts) for (const f of [...mode7Children(a).filter((c) => listed.has(c)), a.address]) if (!order.includes(f)) order.push(f);
+  const loose = kids.filter((k) => !listed.has(k.address));
+  const plan = () => planMimirV1ChildFirstRefresh(loose.map((k) => [ix.get(k.address)!]), order.map((f) => ix.get(f)!), opts.payer as Address, 64, opts.alongside,
+    loose.map((k) => mimirV1PointChild(decodeV1ClassicFeed(k.data))));
   const groups = !kids.length ? [prepared.map((p) => p.instruction)] : (() => {
-    try { return plan(); } catch (e) { throw (e as { code?: unknown }).code === "TRANSACTION_TOO_LARGE" ? new MimirError("INVALID_INPUT", (e as Error).message, "never", { cause: e }) : e; }
+    try { return plan(); } catch (e) { throw (e as { code?: unknown }).code === "TRANSACTION_TOO_LARGE" ? MimirError.from(e) : e; }
   })();
   const units = new Map(prepared.map((p) => [p.instruction, p.computeUnitLimit]));
   const fees = new Map(prepared.map((p) => [p.instruction, p.refreshFeeLamports ?? 0n]));
