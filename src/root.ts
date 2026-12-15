@@ -5,5 +5,5 @@ export type { MimirErrorCode, MimirRetry } from "./easy/error.js";
 export type { Price } from "./api/client.js";
 export type { WalletInput } from "./wallet.js";
 export { memorySessionStore, browserSessionStore } from "./session/store.js";
-export type { SessionRecord, SessionStore } from "./session/store.js";
+export type { SessionCause, SessionRecord, SessionStore } from "./session/store.js";
 export type { SessionArgs } from "./mimir.js";

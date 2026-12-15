@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import bs58 from "bs58";
 import { MimirError } from "../src/easy/error.js";
-import type { Mimir, SessionError } from "../src/root.js";
+import type { Mimir, SessionCause, SessionError } from "../src/root.js";
 import {
   accountJson, amountOf, apply, assetData, assertDestinations, ata, ATA_P, chainFacts, COLA, compileMimirBetaTransactionV1,
   CREATE_DEBIT, drain, FAKE, FEED, feedData, feedOf, host, idOf, isolate, logged, MIMIR, OWNER, patchSend, previewSession,
@@ -1194,7 +1194,8 @@ for (const [kind, stale, landedKinds, code] of [["create+price", 1, ["buy-cola",
   const late = { ...base, create: () => Promise.reject(refusal()) };
   const e = await startSession(late as never, "feed", { mint: "M" }).then(() => null, (x: SessionError) => x);
   assert.deepEqual([e?.code, e?.cause?.code, e?.cause?.components, e?.cause?.detail], ["SESSION_REFUNDED", "COMPOSITE_CHILD_MULTI_ROW", [child], "it is not active"]);
-  assert.deepEqual((await store.get(await sessionOf()))?.outcome?.cause, e?.cause);
+  const stored: SessionCause | undefined = (await store.get(await sessionOf()))?.outcome?.cause;
+  assert.deepEqual(stored, e?.cause);
   const resumed: Awaited<ReturnType<Mimir["resumeSession"]>> = await resumeSession(host(), await sessionOf()), again = resumed.cause ?? resumed.history?.cause;
   assert.deepEqual([again?.code, again?.components, again?.pools, again?.size, again?.rows, again?.detail], ["COMPOSITE_CHILD_MULTI_ROW", [child], undefined, undefined, undefined, "it is not active"]);
   for (const r of await store.list()) await store.delete(r.address);
