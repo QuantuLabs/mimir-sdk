@@ -220,8 +220,8 @@ function walletGuardSpec(guards: MimirBetaWalletGuardAccountsV1): { tokens: read
 
 /**
  * Fee-only, or fee-only plus the exact supplemental tail: one payer assertion followed by token-account assertions, each on a
- * distinct admitted token account. Legacy single-account form: multi-signer reviews, at most the reviewed burn source.
- * Declared form: any signer count, each target a writable non-signer key of the reviewed message.
+ * distinct admitted token account. Legacy single-account form: at most the reviewed burn source.
+ * Declared form: each target a writable non-signer key of the reviewed message.
  */
 export function isMimirBetaWalletRewriteV1(reviewedMessage: Uint8Array, walletMessage: Uint8Array,
   collateralTokenAccount?: MimirBetaWalletGuardAccountsV1): boolean {
@@ -257,7 +257,7 @@ function walletGuardTailLength(reviewedMessage: Uint8Array, walletMessage: Uint8
   try {
     const reviewed = decodeStrictV1Message(reviewedMessage);
     const wallet = decodeStrictV1Message(walletMessage);
-    if ((!spec.declared && reviewed.header.numSignerAccounts < 2) || reviewed.staticAccounts.includes(LIGHTHOUSE_ASSERTION_PROGRAM as Address)) return -1;
+    if (reviewed.staticAccounts.includes(LIGHTHOUSE_ASSERTION_PROGRAM as Address)) return -1;
     const count = wallet.instructionHeaders.length;
     const guardAt = (index: number) => {
       const header = wallet.instructionHeaders[index];

@@ -9,6 +9,8 @@ import { admitSigned, typed } from "../../src/create/facade.js";
 import { CompositeExistsError, InsufficientSolError } from "../../src/create/errors.js";
 import { MimirBetaDlmmPointError, MimirBetaError } from "../../src/beta/errors.js";
 import { getTransactionDecoder } from "@solana/transactions";
+import { getCompiledTransactionMessageDecoder } from "@solana/transaction-messages";
+import type { MimirBetaInstruction } from "../../src/beta/types.js";
 import bs58 from "bs58";
 import { validateJupiterCollateralBuild } from "../../src/create/collateral-funding.js";
 import { marketEligible } from "../../src/create/recipes.js";
@@ -86,6 +88,25 @@ const starved = await sign({ kind: "buy-cola", index: 0, transaction: await rewr
 await admitMimirBetaWalletSignedTransactionV1({ transaction, walletAddress: payer, walletSignedTransaction: starved });
 await assert.rejects(admitSigned(transaction, payer, starved), (e: MimirError) => e.code === "REVIEW_CHANGED");
 await admitSigned(transaction, payer, await sign({ kind: "buy-cola", index: 0, transaction: await rewrite(50_000, 100_000n), review: {} as never }));
+// Solflare on mainnet (real bytes, 16/12): the fee raised and its payer assertion appended to a one-signer step.
+const LIGHTHOUSE = "L2TExMFKdjpN9kozasaurPirfHy9P8sbXoAN1qA3S95" as Address;
+const guardsOf = (name: string) => {
+  const wire = Buffer.from(JSON.parse(readFileSync(new URL(`../fixtures/${name}`, import.meta.url), "utf8")).enrichedTxBase64, "base64");
+  const m = getCompiledTransactionMessageDecoder().decode(getTransactionDecoder().decode(wire).messageBytes) as unknown as
+    { staticAccounts: string[]; instructionHeaders: { programAccountIndex: number }[]; instructionPayloads: { instructionData: Uint8Array }[] };
+  return m.instructionHeaders.flatMap((h, i) => m.staticAccounts[h.programAccountIndex] === LIGHTHOUSE ? [Uint8Array.from(m.instructionPayloads[i]!.instructionData)] : []);
+};
+const [payerGuard] = guardsOf("solflareGuardOneSignerV1.json");
+const guard = (target: Address, data: Uint8Array): MimirBetaInstruction => ({ programAddress: LIGHTHOUSE,
+  accounts: [{ address: target, isSigner: target === payer, isWritable: target === payer }], data });
+const solflare = async (instructions: readonly MimirBetaInstruction[], guards: readonly MimirBetaInstruction[]) => sign({ kind: "create", index: 0, review: {} as never,
+  transaction: await compileMimirBetaTransactionV1({ feePayer: payer, recentBlockhash: "11111111111111111111111111111111", lastValidBlockHeight: 9n,
+    priorityFeeLamports: 140_000n, instructions: [...instructions, ...guards] }) });
+const oneSigner: MimirBetaInstruction[] = [buildMimirBetaComputeUnitLimitInstruction(50_000), { programAddress: COLA as Address, accounts: [{ address: payer, isSigner: true, isWritable: true }], data: Uint8Array.of(1) }];
+const guarded = await solflare(oneSigner, [guard(payer, payerGuard!)]);
+assert.equal((await admitSigned(transaction, payer, guarded)).signature, bs58.encode(new Uint8Array(getTransactionDecoder().decode(guarded).signatures[payer]!)));
+const otherData = Uint8Array.from(payerGuard!); otherData[0] ^= 1;
+await assert.rejects(admitSigned(transaction, payer, await solflare(oneSigner, [guard(payer, otherData)])), (e: MimirError) => e.code === "REVIEW_CHANGED");
 assert.throws(() => typed(new CompositeExistsError("Idx1111111111111111111111111111111111111111", "IDX")),
   (e: MimirError) => e.code === "FEED_EXISTS" && e.feeds?.[0]?.feed === "Idx1111111111111111111111111111111111111111" && e.feeds[0].ticker === "IDX");
 assert.throws(() => typed(new MimirBetaDlmmPointError("one-sided", "DLMM active bin is not two-sided")),

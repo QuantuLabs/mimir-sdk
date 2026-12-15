@@ -1027,11 +1027,11 @@ console.log("beta Transaction v1 tests passed");
     ["guard + lifetime change", multi.serializedMessage, multiRewrite((m) => addGuard({ ...m, lifetimeToken: "22222222222222222222222222222222" as never }))],
     ["guard + extra key", multi.serializedMessage, multiRewrite((m) => addGuard({ ...m, staticAccounts: [...m.staticAccounts, addr(13)],
       numStaticAccounts: m.numStaticAccounts + 1, header: { ...m.header, numReadonlyNonSignerAccounts: m.header.numReadonlyNonSignerAccounts + 1 } }))],
-    ["one-signer review", oneSignerReview.serializedMessage, rewrite(oneSignerReview.serializedMessage, (m) => addGuard(m))],
   ];
   for (const [label, reviewed, walletMessage] of guardRejected) {
     assert.equal(isMimirBetaWalletRewriteV1(reviewed, walletMessage), false, label);
   }
+  assert.equal(isMimirBetaWalletRewriteV1(oneSignerReview.serializedMessage, rewrite(oneSignerReview.serializedMessage, (m) => addGuard(m))), true, "one-signer review");
   await assert.rejects(async () => verifyMimirBetaWalletSignedTransactionV1({ transaction: multi, walletAddress: wallet,
     walletSignedTransaction: await walletOnly(guardRejected[1]![2]), preservedSignatures: [], localSigners: [{ address: asset, keyPair: assetKeyPair }] }),
   code("RECEIPT_MISMATCH"));
@@ -1115,4 +1115,20 @@ console.log("beta Transaction v1 tests passed");
   assert.equal(mimirBetaReviewCollateralTokenAccountV1({ authority: payer, expectedWrites: [burn(collateral, asset)] }), null);
   assert.equal(mimirBetaReviewCollateralTokenAccountV1({ authority: payer, expectedWrites: [burn(collateral, payer), burn(asset, payer)] }), null);
   console.log("beta Transaction v1 Solflare COLA guard tests passed");
+}
+
+// Solflare on mainnet, one signer (real bytes, 16/12): fee raised, one payer assertion appended.
+{
+  const fixture = JSON.parse(readFileSync(new URL("./fixtures/solflareGuardOneSignerV1.json", import.meta.url), "utf8"));
+  const messageOf = (b64: string) => new Uint8Array(getTransactionDecoder().decode(Buffer.from(b64, "base64")).messageBytes);
+  const reviewed = messageOf(fixture.reviewedWireBase64), final = messageOf(fixture.enrichedTxBase64);
+  assert.equal(isMimirBetaWalletRewriteV1(reviewed, final), true, "plain form");
+  assert.equal(isMimirBetaWalletRewriteV1(reviewed, final, { tokenAccounts: [] }), true, "declared form");
+  assert.deepEqual([...mimirBetaReviewedToWalletInstructionIndexesV1(reviewed, final)], [[0, 0]]);
+  const W = getCompiledTransactionMessageDecoder().decode(final) as CompiledV1;
+  const guard = (patch: (p: CompiledV1["instructionPayloads"][number]) => CompiledV1["instructionPayloads"][number]) =>
+    new Uint8Array(getCompiledTransactionMessageEncoder().encode({ ...W, instructionPayloads: W.instructionPayloads.map((p, i) => i === 1 ? patch(p) : p) }));
+  assert.equal(isMimirBetaWalletRewriteV1(reviewed, guard((p) => ({ ...p, instructionAccountIndices: [1] })), { tokenAccounts: [] }), false, "guard on a read-only account");
+  assert.equal(isMimirBetaWalletRewriteV1(reviewed, guard((p) => { const d = Uint8Array.from(p.instructionData); d[0] ^= 1; return { ...p, instructionData: d }; })), false, "other data");
+  console.log("beta Transaction v1 Solflare one-signer guard tests passed");
 }
