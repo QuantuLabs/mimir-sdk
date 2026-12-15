@@ -90,7 +90,7 @@ export interface MimirV1CompositeShape {
 
 /**
  * The children an index reads through their published snapshot (mode 7): every Classic with several rows and, beside one, a one-row
- * Raydium CPMM native Classic, whose embedded row cannot sit beside a mode-7 row.
+ * DUAL or Raydium CPMM native Classic, whose embedded row cannot sit beside a mode-7 row.
  */
 export function mimirV1SnapshotChildren(children: readonly (Readonly<{ header: Readonly<{ n: number }>;
   rows: readonly Readonly<{ descriptor: Readonly<{ adapterType: number; mode: number; temporalKind: number }> }>[] }> | undefined)[]): boolean[] {
@@ -98,7 +98,7 @@ export function mimirV1SnapshotChildren(children: readonly (Readonly<{ header: R
   if (!several.some(Boolean)) return several;
   return children.map((f, i) => {
     const d = f?.rows[0]?.descriptor;
-    return several[i]! || !!d && d.adapterType === ADAPTER.CPMM && d.mode === C.MODE_NATIVE_BOUNDED && d.temporalKind !== C.TEMPORAL_DUAL_NATIVE_POINT_V1;
+    return several[i]! || !!d && (d.temporalKind === C.TEMPORAL_DUAL_NATIVE_POINT_V1 || d.adapterType === ADAPTER.CPMM && d.mode === C.MODE_NATIVE_BOUNDED);
   });
 }
 

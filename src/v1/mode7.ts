@@ -36,20 +36,35 @@ export const mimirV1ClassicPublishedQuote = (data: Uint8Array) => bs58.encode(da
 
 /**
  * Why a classic cannot be a mode-7 child of an index quoted in `quoteMint` (with or without the SOL converter), or null. A child must be
- * ACTIVE, with no CURRENT_POINT, sampled, DUAL or quiet-bit row (94), and publish in the index quote, or in wSOL when the index carries the converter (else 16).
+ * ACTIVE, with no sampled or quiet-bit row (94), and publish in the index quote, or in wSOL when the index carries the converter (else 16).
+ * Current-point and DUAL rows are admitted (`mimirV1PointChild`). `data` null reads the published quote from the definition (a projected child).
  */
-export function mimirV1Mode7ChildRefusal(feed: V1ClassicFeed, data: Uint8Array, quoteMint: Address, converter: boolean): string | null {
+export function mimirV1Mode7ChildRefusal(feed: V1ClassicFeed, data: Uint8Array | null, quoteMint: Address, converter: boolean): string | null {
   if (feed.header.status !== C.STATUS_ACTIVE) return "it is not active";
-  if (feed.rows.some((r) => r.descriptor.mode === C.MODE_CURRENT_POINT || r.descriptor.mode === C.MODE_SAMPLED_INTERVAL
-    || r.descriptor.temporalKind === C.TEMPORAL_DUAL_NATIVE_POINT_V1)) {
-    return "a current-point, sampled or DUAL feed cannot be read as a snapshot";
-  }
+  if (feed.rows.some((r) => r.descriptor.mode === C.MODE_SAMPLED_INTERVAL)) return "a sampled feed cannot be read as a snapshot";
   if (mimirV1ClassicQuietStatus(feed).sealed) return "it is a legacy source-flag-2 feed, which is unsupported";
-  const quote = mimirV1ClassicPublishedQuote(data);
+  const quote = data ? mimirV1ClassicPublishedQuote(data)
+    : bs58.encode(feed.definition.feedImage.subarray(K.CFG_OFFSET_QUOTE_MINT, K.CFG_OFFSET_QUOTE_MINT + 32)) as Address;
   if (quote === quoteMint) return null;
   if (quote === WSOL) return converter ? null
     : "it publishes in SOL: create the index in SOL, or pass the SOL feed so the index converts it (QuoteNotOk 16 otherwise)";
   return `it publishes in ${quote}, not the index quote ${quoteMint}`;
+}
+
+/**
+ * The first index limit a mode-7 child's published price exceeds, as tag 87 reads it: its confidence and its interval width
+ * `ceil(10000 · max(price − lower, upper − price) / price)` against `maxComponentConfidenceBps`, its dispersion against
+ * `maxComponentDispersionBps`. Null within the limits; a value equal to its limit is within it.
+ */
+export function mimirV1Mode7ChildOverLimit(p: Readonly<{ priceX64: bigint | null; lowerX64: bigint | null; upperX64: bigint | null; confidenceBps: number; dispersionBps: number }>,
+  limits: Readonly<{ maxComponentConfidenceBps: number; maxComponentDispersionBps: number }>): Readonly<{ metric: "confidence" | "interval width" | "dispersion"; valueBps: number; limitBps: number }> | null {
+  const price = p.priceX64 ?? 0n, lower = p.lowerX64 ?? 0n, upper = p.upperX64 ?? 0n;
+  const width = price - lower > upper - price ? price - lower : upper - price;
+  const widthBps = price > 0n ? Number((width * 10_000n + price - 1n) / price) : Number.POSITIVE_INFINITY;
+  const checks = [["confidence", p.confidenceBps, limits.maxComponentConfidenceBps], ["interval width", widthBps, limits.maxComponentConfidenceBps],
+    ["dispersion", p.dispersionBps, limits.maxComponentDispersionBps]] as const;
+  const over = checks.find(([, value, limit]) => value > limit);
+  return over ? { metric: over[0], valueBps: over[1], limitBps: over[2] } : null;
 }
 
 type Mode7CreationArgs = Readonly<{
@@ -70,7 +85,8 @@ export async function prepareMimirV1Mode7CompositeCreation(a: Mode7CreationArgs)
 /**
  * CREATE_COMPOSITE (tag 95) of an index whose components read their child's published snapshot (mode 7, flag 4; source_config
  * `["child_snapshot", child]`), optionally mixed with embedded children. Children are sorted by feed id as on chain. `solFeed` adds the
- * SOL converter for wSOL children (their snapshots are converted to the index quote). Owner-transferred children are refused.
+ * SOL converter for wSOL children (their snapshots are converted to the index quote). Owner-transferred children are refused here
+ * (the creation journey admits them, with their owner destination and Core asset).
  * Send all instructions together in one Transaction V1 (SINGLE or BEGIN, GROW, SEAL).
  * Its first price is a tag 87 after the children's tag 89 (`planMimirV1ChildFirstRefresh`).
  */

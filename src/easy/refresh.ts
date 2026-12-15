@@ -7,7 +7,7 @@ import { isMimirBetaCohortNotConverged } from "../chunkedAccounts.js";
 import { compileMimirBetaTransactionV1 } from "../beta/transactionV1.js";
 import { decodeV1ClassicFeed, decodeV1CompositeFeed, V1_COMPOSITE_MAGIC } from "../v1/decoders.js";
 import type { prepareMimirV1ClassicRefresh } from "../v1/refresh.js";
-import { planMimirV1ChildFirstRefresh } from "../v1/build.js";
+import { mimirV1PointChild, planMimirV1ChildFirstRefresh } from "../v1/build.js";
 import { MODE_CHILD_SNAPSHOT } from "../v1/layout/common.js";
 import { SRC_OFFSET_POOL_OR_MARKET } from "../v1/layout/classic.js";
 import { decodePrice, DEFAULT_RPC, MimirError, MIMIR_PROGRAM_IDS, readFeeds, rpcCall, type MimirAccount, type MimirErrorCode, type Price, type PriceOptions } from "./price.js";
@@ -36,7 +36,8 @@ export type MimirRefresh = {
   classicRefreshFeeLamports?: number;
   /**
    * Mode-7 index children that do not fit the same transaction: refresh groups to send first, each after the previous one is
-   * `confirmed`; `instructions` then carries the last group and the index refreshes.
+   * `confirmed`; `instructions` then carries the last group and the index refreshes. A child with a current-point or DUAL row is
+   * never in `pre`: it is refreshed in `instructions`, just before the index refresh.
    */
   pre?: MimirBetaInstruction[][];
 };
@@ -66,8 +67,11 @@ export async function refreshInstructions(feeds: string | readonly string[], opt
   const kids = children.map((c) => listed.get(c) ?? fetched.find((a) => a.address === c)!);
   const unique = [...new Map([...kids, ...read.accounts].map((a) => [a.address, a])).values()];
   const prepared = await Promise.all(unique.map((account) => prepareRefresh(connection, read.program, account, opts.payer)));
-  const groups = kids.length ? planMimirV1ChildFirstRefresh(prepared.slice(0, kids.length).map((p) => [p.instruction]),
-    prepared.slice(kids.length).map((p) => p.instruction), opts.payer as Address, 64, opts.alongside) : [prepared.map((p) => p.instruction)];
+  const plan = () => planMimirV1ChildFirstRefresh(prepared.slice(0, kids.length).map((p) => [p.instruction]),
+    prepared.slice(kids.length).map((p) => p.instruction), opts.payer as Address, 64, opts.alongside, kids.map((k) => mimirV1PointChild(decodeV1ClassicFeed(k.data))));
+  const groups = !kids.length ? [prepared.map((p) => p.instruction)] : (() => {
+    try { return plan(); } catch (e) { throw (e as { code?: unknown }).code === "TRANSACTION_TOO_LARGE" ? new MimirError("INVALID_INPUT", (e as Error).message, "never", { cause: e }) : e; }
+  })();
   const units = new Map(prepared.map((p) => [p.instruction, p.computeUnitLimit]));
   const fees = new Map(prepared.map((p) => [p.instruction, p.refreshFeeLamports ?? 0n]));
   const fee = (group: readonly MimirBetaInstruction[]) => group.reduce((sum, ix) => sum + fees.get(ix)!, 0n);

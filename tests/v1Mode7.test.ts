@@ -7,7 +7,7 @@ import type { MimirBetaInstruction } from "../src/beta/types.js";
 import {
   decodeV1ClassicFeed, decodeV1CompositeFeed, encodeMimirV1CreateCompositeData, findMimirV1AdminConfigPda, findMimirV1ChildSnapshotSourceConfig,
   MIMIR_V1_CREATE_MODE, MIMIR_V1_MODE7_DEFAULT_MAX_COMPONENT_SNAPSHOT_AGE_SLOTS, mimirV1ClassicPublishedQuote, mimirV1CompositeShape, mimirV1SnapshotChildren,
-  mimirV1Mode7ChildReceiptBound, mimirV1Mode7ChildRefusal,
+  mimirV1Mode7ChildOverLimit, mimirV1Mode7ChildReceiptBound, mimirV1Mode7ChildRefusal, mimirV1PointChild,
   planMimirV1ChildFirstRefresh, planMimirV1Mode7CompositeCreation, prepareMimirV1CompositeRefresh, prepareMimirV1Mode7CompositeCreation,
 } from "../src/v1/index.js";
 import * as C from "../src/v1/layout/common.js";
@@ -48,6 +48,31 @@ const view = (d: Uint8Array) => new DataView(d.buffer, d.byteOffset, d.byteLengt
   const wide = ix(87, ...Array.from({ length: 50 }, (_, i) => 5000 + i));
   assert.deepEqual(planMimirV1ChildFirstRefresh([child(100), child(200)], [wide], payer).map((t) => t.map((x) => x.data[0])), [[89, 89], [87]]);
   assert.throws(() => planMimirV1ChildFirstRefresh([[ix(89, ...Array.from({ length: 70 }, (_, i) => i + 10))]], [index], payer), /TRANSACTION_TOO_LARGE/);
+  // A point child (current-point or DUAL row) always shares the index's transaction, whatever its position; the others go first.
+  for (const point of [[true, false, false], [false, false, true]]) {
+    const groups = planMimirV1ChildFirstRefresh([child(100), child(200), child(300)], [index], payer, 64, [], point);
+    const last = groups.at(-1)!, pointIx = [child(100), child(200), child(300)].findIndex((_, i) => point[i]);
+    assert.equal(last.at(-1), index);
+    assert.ok(last.some((x) => x.accounts[0]!.address === key(100 + 100 * pointIx)), "the point child refreshes with the index");
+    assert.equal(groups.flat().filter((x) => x.data[0] === 89).length, 3);
+  }
+  assert.deepEqual(planMimirV1ChildFirstRefresh([child(100), child(200)], [index], payer, 64, [], [true, true]).map((t) => t.length), [3]);
+  // Point children and the index that cannot share one transaction are refused, naming the children.
+  assert.throws(() => planMimirV1ChildFirstRefresh([child(100), child(200), child(300), child(400)], [index], payer, 64, [], [true, true, true, false]),
+    (e: Error) => /TRANSACTION_TOO_LARGE/.test(e.message) && [100, 200, 300].every((b) => e.message.includes(key(b))) && !e.message.includes(key(400)));
+}
+
+// Index limits: confidence, asymmetric interval width and dispersion, each at its limit admitted and one above refused.
+{
+  const limits = { maxComponentConfidenceBps: 1_000, maxComponentDispersionBps: 1_000 }, price = 1n << 64n;
+  const at = (lower: bigint, upper: bigint, confidenceBps = 0, dispersionBps = 0) => mimirV1Mode7ChildOverLimit({ priceX64: price, lowerX64: lower, upperX64: upper, confidenceBps, dispersionBps }, limits);
+  assert.equal(at(price - price / 10n, price), null, "width 1,000 bps below");
+  assert.equal(at(price, price + price / 10n), null, "width 1,000 bps above");
+  assert.deepEqual(at(price - price / 10n - 1n, price), { metric: "interval width", valueBps: 1_001, limitBps: 1_000 });
+  assert.deepEqual(at(price, price + price / 10n + 1n), { metric: "interval width", valueBps: 1_001, limitBps: 1_000 });
+  assert.equal(at(price, price, 1_000, 1_000), null);
+  assert.deepEqual(at(price, price, 1_001), { metric: "confidence", valueBps: 1_001, limitBps: 1_000 });
+  assert.deepEqual(at(price, price, 0, 1_001), { metric: "dispersion", valueBps: 1_001, limitBps: 1_000 });
 }
 
 // Creation: children sorted by feed id, flag 4, source_config ["child_snapshot", child], quote rule with a clear refusal.
@@ -79,12 +104,17 @@ const view = (d: Uint8Array) => new DataView(d.buffer, d.byteOffset, d.byteLengt
     children: [{ feed: clmm.request.feed, quantityX64: 1n << 64n }, { feed: dlmm.request.feed, quantityX64: 2n << 64n }] };
   assert.equal(mimirV1Mode7ChildRefusal(decodeV1ClassicFeed(dlmmSpotRaw, dlmm.request.feed), dlmmSpotRaw, quote, false), null);
   await prepareMimirV1Mode7CompositeCreation({ ...pair, read: async (a) => a === dlmm.request.feed ? dlmmSpotRaw : read(a) });
-  for (const patch of [(o: Uint8Array) => { o[K.CLASSIC_ROWS + C.ROW_DESCRIPTOR + C.D_MODE] = C.MODE_CURRENT_POINT; },
-    (o: Uint8Array) => { o[K.CLASSIC_ROWS + C.ROW_DESCRIPTOR + C.D_MODE] = C.MODE_SAMPLED_INTERVAL; },
-    (o: Uint8Array) => { o[K.CLASSIC_ROWS + C.ROW_DESCRIPTOR + C.D_TEMPORAL_KIND] = C.TEMPORAL_DUAL_NATIVE_POINT_V1; }]) {
+  // Current-point and DUAL rows are admitted (program parity); a sampled row is refused. A projected child (no account) reads its definition's quote.
+  for (const [patch, refusal] of [[(o: Uint8Array) => { o[K.CLASSIC_ROWS + C.ROW_DESCRIPTOR + C.D_MODE] = C.MODE_CURRENT_POINT; }, null],
+    [(o: Uint8Array) => { o[K.CLASSIC_ROWS + C.ROW_DESCRIPTOR + C.D_MODE] = C.MODE_SAMPLED_INTERVAL; }, "a sampled feed cannot be read as a snapshot"],
+    [(o: Uint8Array) => { o[K.CLASSIC_ROWS + C.ROW_DESCRIPTOR + C.D_TEMPORAL_KIND] = C.TEMPORAL_DUAL_NATIVE_POINT_V1; }, null]] as const) {
     const raw = dlmmSpotRaw.slice(); patch(raw);
-    assert.equal(mimirV1Mode7ChildRefusal(decodeV1ClassicFeed(raw, dlmm.request.feed), raw, quote, false), "a current-point, sampled or DUAL feed cannot be read as a snapshot");
+    const decoded = decodeV1ClassicFeed(raw, dlmm.request.feed);
+    assert.equal(mimirV1Mode7ChildRefusal(decoded, raw, quote, false), refusal);
+    assert.equal(mimirV1Mode7ChildRefusal(decoded, null, quote, false), refusal);
+    assert.equal(mimirV1PointChild(decoded), refusal === null);
   }
+  assert.match(mimirV1Mode7ChildRefusal(decodeV1ClassicFeed(dlmmSpotRaw, dlmm.request.feed), null, key(98), false)!, /publishes in/);
   const twoSrc = load("usdc_2src_clmm_orca.json");
   const mixedRow1Spot = b64(twoSrc.accounts[twoSrc.request.feed].data);
   mixedRow1Spot[K.CLASSIC_ROWS + C.ROW_DESCRIPTOR + C.D_MODE] = C.MODE_NATIVE_BOUNDED;
@@ -181,7 +211,9 @@ const view = (d: Uint8Array) => new DataView(d.buffer, d.byteOffset, d.byteLengt
   const several = { ...one, header: { ...one.header, n: 2 } }, dual = decodeV1ClassicFeed(b64(cpmm.accounts[cpmm.request.feed].data), cpmm.request.feed);
   assert.deepEqual(mimirV1SnapshotChildren([several, native, one, undefined]), [true, true, false, false]);
   assert.deepEqual(mimirV1SnapshotChildren([one, native]), [false, false]);
-  assert.deepEqual(mimirV1SnapshotChildren([several, dual]), [true, false]);
+  assert.deepEqual(mimirV1SnapshotChildren([several, dual]), [true, true]);
+  assert.deepEqual(mimirV1SnapshotChildren([dual, several]), [true, true]);
+  assert.deepEqual(mimirV1SnapshotChildren([one, dual]), [false, false]);
   mimirV1CompositeShape({ quoteMint: quote, children: [one, native], components: [{ childSnapshot: true }, { childSnapshot: true }] });
 }
 

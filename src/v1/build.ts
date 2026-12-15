@@ -9,6 +9,7 @@ import { encodeMimirFusedRefreshData, MIMIR_INSTRUCTIONS_SYSVAR_ID, type MimirFu
 import { MIMIR_BETA_SYSTEM_PROGRAM_ID } from "../beta/deployment.js";
 import { MIMIR_REFRESH_FEE_MAX_LAMPORTS } from "../beta/context.js";
 import type { V1Descriptor } from "./decoders.js";
+import { MODE_CURRENT_POINT, TEMPORAL_DUAL_NATIVE_POINT_V1 } from "./layout/common.js";
 
 /** V1 mainnet program id (public); builders take the id from config. */
 export const MIMIR_V1_MAINNET_PROGRAM_ID = "hBYrGHXVCQsnduDERkVnViCXNYawpHCvN5y3GsMiMiR" as Address;
@@ -465,26 +466,40 @@ export function buildMimirV1FusedCompositeRefreshInstruction(a: Readonly<{
 }
 
 /**
+ * A Classic with a current-point or DUAL row. As a mode-7 child its published snapshot can be a current point, which the index reads
+ * only in the slot it was published: its refresh goes in the index's transaction, before the index refresh.
+ */
+export const mimirV1PointChild = (feed: Readonly<{ rows: readonly Readonly<{ descriptor: Readonly<{ mode: number; temporalKind: number }> }>[] }>) =>
+  feed.rows.some((r) => r.descriptor.mode === MODE_CURRENT_POINT || r.descriptor.temporalKind === TEMPORAL_DUAL_NATIVE_POINT_V1);
+
+/**
  * Mode-7 refresh plan: one transaction `[tag89 child_1 … child_N, tag87 index(es)]` when its unique keys (payer and programs included) fit
  * `maxKeys` (Transaction V1: 64 static keys, no ALT), else child groups of ≤ `maxKeys` keys and the index with the last group (alone
- * when it does not fit). `alongside` (the caller's own instructions) counts toward the last transaction's keys. Send each transaction
- * after the previous one is `confirmed`: the index reads the children's snapshots.
+ * when it does not fit). `point[i]` marks a child with a current-point or DUAL row (`mimirV1PointChild`): the index reads its current
+ * point only in the slot it was published, so its refresh always sits in the index's transaction, before the index refresh; when those
+ * do not fit one transaction the plan is refused, naming them. `alongside` (the caller's own instructions) counts toward the last
+ * transaction's keys. Send each transaction after the previous one is `confirmed`: the index reads the children's snapshots.
  */
 export function planMimirV1ChildFirstRefresh(childIxs: readonly (readonly MimirBetaInstruction[])[], indexIxs: readonly MimirBetaInstruction[], payer: Address,
-  maxKeys = 64, alongside: readonly MimirBetaInstruction[] = []): MimirBetaInstruction[][] {
+  maxKeys = 64, alongside: readonly MimirBetaInstruction[] = [], point: readonly boolean[] = []): MimirBetaInstruction[][] {
   const keys = (ixs: readonly MimirBetaInstruction[], last = false) =>
     new Set([payer, ...[...ixs, ...(last ? alongside : [])].flatMap((x) => [x.programAddress, ...x.accounts.map((m) => m.address)])]).size;
   const all = [...childIxs.flat(), ...indexIxs];
   if (keys(all, true) <= maxKeys) return [all];
+  const tail = [...childIxs.filter((_, i) => point[i]).flat(), ...indexIxs];
+  if (tail.length > indexIxs.length && keys(tail, true) > maxKeys) {
+    betaError("TRANSACTION_TOO_LARGE", `the current-point children ${childIxs.flatMap((ixs, i) => point[i] ? [ixs[0]?.accounts[0]?.address] : []).join(", ")
+    } refresh in the index transaction: ${keys(tail, true)} keys; a transaction allows ${maxKeys}`);
+  }
   const txs: MimirBetaInstruction[][] = [];
   let group: MimirBetaInstruction[] = [];
-  for (const ixs of childIxs) {
+  for (const ixs of childIxs.filter((_, i) => !point[i])) {
     if (keys(ixs) > maxKeys) betaError("TRANSACTION_TOO_LARGE", "one child refresh exceeds the transaction key limit");
     if (group.length && keys([...group, ...ixs]) > maxKeys) { txs.push(group); group = []; }
     group = [...group, ...ixs];
   }
-  if (keys([...group, ...indexIxs], true) <= maxKeys) txs.push([...group, ...indexIxs]);
-  else txs.push(...(group.length ? [group] : []), [...indexIxs]);
+  if (keys([...group, ...tail], true) <= maxKeys) txs.push([...group, ...tail]);
+  else txs.push(...(group.length ? [group] : []), tail);
   return txs;
 }
 
