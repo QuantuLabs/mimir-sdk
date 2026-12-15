@@ -20,7 +20,7 @@ import { SolCreationContext } from '../../src/create/creation-context.js';
 import { USDC_QUOTE_MINT } from '../../src/create/helpers.js';
 import { MEDIA_MEMO_PROGRAM } from '../../src/create/helpers.js';
 import { ADMIN_CONFIG_OFFSETS } from '../../src/constants.js';
-import { firstPriceComposite, freshFirstPrice, slotSamples } from './first-price-sim.js';
+import { firstPriceComposite, firstPriceFeed, freshFirstPrice, slotSamples } from './first-price-sim.js';
 
 const seen = { classic: [] as { recipes?: unknown; temporalMode?: unknown }[], composite: undefined as ((data: Uint8Array) => unknown) | undefined, rows: undefined as number | undefined };
 let next = 1;
@@ -776,7 +776,7 @@ it('a snapshot child with an Orca row is refused when its creator-asserted decim
   await expect(draftV1Composite(deps(rpc), input as never)).rejects.toThrow('it cannot enter an index');
 });
 
-it('a mixed index (one multi-row, one one-row child) embeds the one-row child as planMimirV1Mode7CompositeCreation does', async () => {
+it('a mixed index (one multi-row, one one-row child) embeds the one-row child as planMimirV1Mode7CompositeCreation does, and its gate judges both', async () => {
   const load = (name: string) => JSON.parse(readFileSync(`tests/fixtures/v1Refresh/${name}.json`, 'utf8'));
   const two = load('usdc_2src_clmm_orca'), one = load('sol_usdc_clmm');
   const bytesOf = (f: { accounts: Record<string, { data: string }>; request: { feed: string } }) => Uint8Array.from(Buffer.from(f.accounts[f.request.feed]!.data, 'base64'));
@@ -801,6 +801,18 @@ it('a mixed index (one multi-row, one one-row child) embeds the one-row child as
   const plan = await V1.planMimirV1Mode7CompositeCreation({ programId, payer, ticker: 'MIXED', quoteMint, read: async (a) => store.get(a)?.data ?? null,
     children: [{ feed: feeds[0]!, quantityX64: 1n << 64n }, { feed: feeds[1]!, quantityX64: 1n << 64n, embedded: true }], ...d.policy });
   expect([d.feedId, d.core]).toEqual([plan.feedId, plan.instructions]);
+  // The gate judges the embedded row through its feed's own refresh, and names a child no simulation could judge instead of passing it.
+  const simulate = await d.gate(), r = rpc as unknown as { simulateTransaction: unknown };
+  const answer = (target: Address, value: object) => (wire: string, c?: { accounts?: { addresses: readonly Address[] } }) =>
+    c?.accounts?.addresses[0] === target ? { send: async () => ({ context: { slot: 9n }, value }) } : freshFirstPrice(wire, c);
+  const paused = firstPriceFeed(feeds[1]!, 0n, 1);
+  new DataView(paused.buffer).setUint16(V1.V1Layout.OFFSET_LB_CONDITIONS, 1, true); paused[V1.V1Layout.OFFSET_LB_SOURCES] = 1;
+  r.simulateTransaction = answer(feeds[1]!, { err: null, logs: [], accounts: [{ data: [Buffer.from(paused).toString('base64'), 'base64'] }] });
+  const embedded = await simulate().then(() => 'passed', (e: Error) => e.message);
+  r.simulateTransaction = answer(feeds[0]!, { err: 'AccountNotFound', logs: [] });
+  const child = await simulate() as { unchecked?: string } | void;
+  expect([/: pool paused, so MIXED would get no first price\. Choose other components\. Nothing was sent\.$/.test(embedded),
+    /: its payer has no SOL to simulate it$/.test(child?.unchecked ?? '')]).toEqual([true, true]);
 });
 
 /** A multi-row Classic at `ids[0]` and a one-row Raydium CPMM native Classic at `ids[1]`, both publishing in `quoteMint`. */
