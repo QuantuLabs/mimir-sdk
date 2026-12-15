@@ -51,12 +51,18 @@ import {
   classifyToken2022PumpSwapMetadataMint,
   classifyToken2022Vault,
   type Token2022ClmmPairClassification,
+  type Token2022ClmmPolicyError,
 } from "../token2022Clmm.js";
 import { MIMIR_COND } from "../liveness.js";
 import type { MimirBetaAccount, MimirBetaAdapterVersion, MimirBetaSourceFamily } from "./types.js";
 import { mimirOrcaV1Creation } from "../sourceAdapterVersion.js";
 import { canonicalAddress } from "../internal/canonicalAuthority.js";
 
+/** A Token-2022 policy refusal; a transfer fee above the cap keeps its typed reason for search. */
+function token2022Refusal(error: Token2022ClmmPolicyError, pool: Address): MimirBetaError {
+  return error.maxTransferFeeBps === undefined ? new MimirBetaError(error.code, error.message, pool)
+    : new MimirBetaPoolIneligibleError({ kind: "TOKEN_2022_TRANSFER_FEE_ABOVE_MAX", maxBps: error.maxTransferFeeBps }, error.message, pool, error.code);
+}
 const U64_MAX = (1n << 64n) - 1n;
 const U128_MAX = (1n << 128n) - 1n;
 const U256_MAX = (1n << 256n) - 1n;
@@ -1239,7 +1245,7 @@ function decodePumpSwap(
     try { return run(); }
     catch (error) {
       if (isToken2022ClmmAccountError(error)) betaError("ACCOUNT_MALFORMED", error.message, pool);
-      if (isToken2022ClmmPolicyError(error)) betaError(error.code, error.message, pool);
+      if (isToken2022ClmmPolicyError(error)) throw token2022Refusal(error, pool);
       throw error;
     }
   };
@@ -1533,7 +1539,7 @@ export async function decodeMimirBetaCaptureCandidate(input: MimirBetaCaptureCan
     try { return run(); }
     catch (error) {
       if (isToken2022ClmmAccountError(error)) betaError("ACCOUNT_MALFORMED", error.message, pool);
-      if (isToken2022ClmmPolicyError(error)) betaError(error.code, error.message, pool);
+      if (isToken2022ClmmPolicyError(error)) throw token2022Refusal(error, pool);
       throw error;
     }
   };

@@ -103,6 +103,8 @@ export class MimirBetaCallerPrefixError extends MimirBetaError {
 brand("@quantulabs/mimir-sdk/beta:MimirBetaCallerPrefixError", MimirBetaCallerPrefixError);
 
 export type MimirBetaIneligibleReason = "PUMPSWAP_POOL_BASE_SUPPLY_ZERO" | Readonly<{ kind: "TOKEN_2022_FAMILY_UNSUPPORTED"; family: string }>
+  /** The token's Token-2022 transfer fee is above `maxBps`, the program's cap. */
+  | Readonly<{ kind: "TOKEN_2022_TRANSFER_FEE_ABOVE_MAX"; maxBps: number }>
   /** Passes with time: paused, not open yet, no depth now; `detail` in words. */
   | Readonly<{ kind: "UNAVAILABLE_NOW"; detail: string }>;
 
@@ -448,6 +450,9 @@ export function explainMimirBetaTokenRefusal(code: string | null | undefined, re
     return "Mimir reads Token-2022 tokens only from Raydium CLMM, Meteora DLMM and PumpSwap pools. Choose a supported pool.";
   }
   if (typeof reason === "object" && reason?.kind === "UNAVAILABLE_NOW") return reason.detail;
+  if (typeof reason === "object" && reason?.kind === "TOKEN_2022_TRANSFER_FEE_ABOVE_MAX") {
+    return `This token's Token-2022 transfer fee is above ${reason.maxBps} bps, the most Mimir prices. Choose another pool.`;
+  }
   if (reason === "PUMPSWAP_POOL_BASE_SUPPLY_ZERO") {
     return "This PumpSwap pool's native base token has zero supply, so this pair orientation isn't supported. Choose another pool.";
   }

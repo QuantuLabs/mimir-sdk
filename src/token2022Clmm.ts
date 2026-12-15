@@ -43,7 +43,9 @@ export function mimirToken2022TransferFeeBps(config: Uint8Array, epoch?: bigint)
   const v = new DataView(config.buffer, config.byteOffset, config.byteLength);
   const older = v.getUint16(88, true), newer = v.getUint16(106, true), newerEpoch = v.getBigUint64(90, true);
   const effective = epoch === undefined ? (older > MIMIR_TOKEN2022_MAX_TRANSFER_FEE_BPS ? newer : older) : epoch >= newerEpoch ? newer : older;
-  if (effective > MIMIR_TOKEN2022_MAX_TRANSFER_FEE_BPS || newer > MIMIR_TOKEN2022_MAX_TRANSFER_FEE_BPS) reject(`Token-2022 transfer fee above ${MIMIR_TOKEN2022_MAX_TRANSFER_FEE_BPS} bps`);
+  if (effective > MIMIR_TOKEN2022_MAX_TRANSFER_FEE_BPS || newer > MIMIR_TOKEN2022_MAX_TRANSFER_FEE_BPS) {
+    throw new Token2022ClmmPolicyError(`Token-2022 transfer fee above ${MIMIR_TOKEN2022_MAX_TRANSFER_FEE_BPS} bps`, "TOKEN_2022_POLICY_UNSUPPORTED", MIMIR_TOKEN2022_MAX_TRANSFER_FEE_BPS);
+  }
   return Math.max(effective, newer);
 }
 
@@ -64,7 +66,8 @@ export interface Token2022ClmmAccount {
 export class Token2022ClmmPolicyError extends Error {
   readonly code: "TOKEN_2022_POLICY_UNSUPPORTED" | "TOKEN_PROGRAM_PAIR_UNSUPPORTED";
 
-  constructor(message: string, code: "TOKEN_2022_POLICY_UNSUPPORTED" | "TOKEN_PROGRAM_PAIR_UNSUPPORTED" = "TOKEN_2022_POLICY_UNSUPPORTED") {
+  /** `maxTransferFeeBps`: set when the refusal is a transfer fee above that cap. */
+  constructor(message: string, code: "TOKEN_2022_POLICY_UNSUPPORTED" | "TOKEN_PROGRAM_PAIR_UNSUPPORTED" = "TOKEN_2022_POLICY_UNSUPPORTED", readonly maxTransferFeeBps?: number) {
     super(message);
     this.name = "Token2022ClmmPolicyError";
     this.code = code;

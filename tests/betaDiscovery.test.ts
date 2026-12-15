@@ -157,6 +157,23 @@ assert.equal(policyResult.recommendedPools.length, 0);
 assert.equal(policyResult.pools.length, 1);
 assert.equal(policyResult.pools[0]!.eligibility, "ineligible");
 assert.equal((policyResult.pools[0]! as { exclusionCode: string }).exclusionCode, "TOKEN_2022_POLICY_UNSUPPORTED");
+// A transfer fee above the program's 100 bps cap keeps its typed reason through search.
+{
+  const base = cloneBetaCaptureFixture(clmmPolicyBaseFixture), mint = base.input.pair.baseMint, vault = base.input.expectedPlan.baseVault;
+  const fixture = { ...base, input: { ...base.input, accounts: base.input.accounts.map((row) => {
+    if (row.address === vault) return { ...row, owner: MIMIR_BETA_TOKEN_2022_PROGRAM_ID };
+    if (row.address !== mint) return row;
+    const data = new Uint8Array(278), v = new DataView(data.buffer); data.set(row.data); data[165] = 1;
+    v.setUint16(166, 1, true); v.setUint16(168, 108, true); v.setUint16(170 + 88, 150, true); v.setUint16(170 + 106, 150, true);
+    return { ...row, owner: MIMIR_BETA_TOKEN_2022_PROGRAM_ID, data };
+  }) } };
+  const fee = await createInjectedPoolDiscovery(providerConfig([fixture], { contextSlot: 12n, calls: 0, requests: [] }))
+    .searchSpotPools({ baseMint: mint, quoteMint: fixture.input.pair.quoteMint, query: "", maxPools: 1 });
+  const refused = fee.pools[0]! as { exclusionCode: string; exclusionReason?: unknown };
+  assert.deepEqual([refused.exclusionCode, refused.exclusionReason], ["TOKEN_2022_POLICY_UNSUPPORTED", { kind: "TOKEN_2022_TRANSFER_FEE_ABOVE_MAX", maxBps: 100 }]);
+  const { excludedPoolStatus } = await import("../src/create/pools.js");
+  assert.equal(excludedPoolStatus(refused as never).reason, "This token's Token-2022 transfer fee is above 100 bps, the most Mimir prices");
+}
 const malformedState: LoaderState = { contextSlot: 12n, calls: 0, requests: [] };
 const malformedProvider = createInjectedPoolDiscovery(providerConfig([clmmPolicyFixture(true, true)], malformedState));
 await assert.rejects(() => malformedProvider.searchSpotPools({ baseMint: clmmPolicyBaseFixture.input.pair.baseMint, quoteMint: clmmPolicyBaseFixture.input.pair.quoteMint, query: "", maxPools: 1 }),

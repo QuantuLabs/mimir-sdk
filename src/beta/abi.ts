@@ -878,7 +878,7 @@ export async function buildMimirBetaClassicSourceArtifacts(args: {
     const unbound = args.pools.find(({ creation: c }) => c.tokenProgramId !== MIMIR_BETA_TOKEN_2022_PROGRAM_ID || (c.token2022Mint ?? args.baseMint) !== mint ||
       (c.adapterVersion === 1 && (c.adapterType === 6 ? c.staticAccounts[0] : c.staticAccounts.at(-1))?.address !== mint));
     if (unbound) betaError("INVALID_ARGUMENT", `pool ${unbound.pool} does not bind the feed's Token-2022 mint ${mint}`, unbound.pool);
-    if (args.pools.some(({ creation: c }) => c.adapterVersion === 1 && (c.adapterType === 3 || c.adapterType === 6)) &&
+    if (args.pools.some(({ creation: c }) => c.adapterVersion === 1 && (c.adapterType === 1 || c.adapterType === 3 || c.adapterType === 6)) &&
         (facts.get(mint)?.owner !== MIMIR_BETA_TOKEN_2022_PROGRAM_ID || facts.get(classic)?.owner !== MIMIR_BETA_SPL_TOKEN_PROGRAM_ID)) {
       betaError("INVALID_ARGUMENT", "a Token-2022 feed pairs its Token-2022 mint with a classic SPL Token mint", mint);
     }

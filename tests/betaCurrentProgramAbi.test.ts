@@ -173,8 +173,13 @@ const clmmV1Facts = clmmV1Creation.staticAccounts.map(({ address }) => {
   const account = clmmV1Input.accounts.find((row) => row.address === address)!;
   return { address, owner: account.owner, executable: account.executable };
 });
+// The feed's mints are facts as in every creation path; the classic side must be an SPL Token mint, as the program requires of its vault.
+const clmmV1Classic = (owner: string) => [clmmV1Pool.baseMint, clmmV1Pool.quoteMint].filter((m) => m !== clmmV1Candidate.token2022Mint).map((address) => ({ address, owner: owner as never, executable: false }));
+const clmmV1Build = async (owner: string) => buildMimirBetaClassicSourceArtifacts({ programId: addr(9), feedId: await deriveMimirBetaClassicFeedId(clmmV1Pool.baseMint, clmmV1Pool.quoteMint),
+  baseMint: clmmV1Pool.baseMint, quoteMint: clmmV1Pool.quoteMint, pools: [clmmV1Pool], physicalAccounts: [...clmmV1Facts, ...clmmV1Classic(owner)] });
+await assert.rejects(clmmV1Build("TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"), /a Token-2022 feed pairs its Token-2022 mint with a classic SPL Token mint/);
 const clmmV1Artifacts = await buildMimirBetaClassicSourceArtifacts({ programId: addr(9), feedId: await deriveMimirBetaClassicFeedId(clmmV1Pool.baseMint, clmmV1Pool.quoteMint),
-  baseMint: clmmV1Pool.baseMint, quoteMint: clmmV1Pool.quoteMint, pools: [clmmV1Pool], physicalAccounts: clmmV1Facts });
+  baseMint: clmmV1Pool.baseMint, quoteMint: clmmV1Pool.quoteMint, pools: [clmmV1Pool], physicalAccounts: [...clmmV1Facts, ...clmmV1Classic(MIMIR_BETA_SPL_TOKEN_PROGRAM_ID)] });
 const clmmV1Artifact = clmmV1Artifacts.artifacts[0]!;
 assert.equal(clmmV1Artifact.staticAccounts.length, 5);
 assert.deepEqual(clmmV1Creation.staticAccounts.map(({ role }) => role), ["base-vault", "quote-vault", "pool", "amm-config", "token2022-mint"]);
