@@ -5,7 +5,7 @@ import { normaliseWallet, type MimirSigner, type WalletInput } from "./wallet.js
 import type * as Facade from "./create/facade.js";
 import type { BuildSwap } from "./create/collateral-quote.js";
 import type { RecommendRequire } from "./create/recommend.js";
-import type { SessionStore } from "./session/store.js";
+import type { SessionCause, SessionStore } from "./session/store.js";
 import type { SessionEvent, SessionHost } from "./session/run.js";
 
 export type MimirOptions = {
@@ -42,7 +42,7 @@ export type CreatedFeed = { state: "ready"; ticker: string; feed: string; price:
   returned?: { lamports: bigint; colaRaw: bigint; burnedColaRaw: bigint; left: string[] } };
 /** Session route errors: `SESSION_REFUNDED` carries the refund's inventory and its cause; others may name the `session`. */
 export type SessionError = MimirError & { session?: string; returnedLamports?: bigint; colaRaw?: bigint; burnedColaRaw?: bigint; left?: string[];
-  finished?: false; cause?: { code: string; message: string; components?: readonly string[] } };
+  finished?: false; cause?: SessionCause };
 export type CreateFeedArgs = {
   /** The token mint to price. */
   mint: string;

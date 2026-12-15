@@ -18,7 +18,7 @@ import { LegacyFailure, shownError, type MimirSigner } from "../wallet.js";
 import type * as Facade from "../create/facade.js";
 import { facadeRpc, jupiterSwapBuild, shownWarnings, submit } from "../create/facade.js";
 import { brokenInvariant, cleanupActions, ONE_SOL, decide, decodeTokenAccount, deposit, firstTransferLamports, RETURN_FEE, STEP_SLACK, type Action, type CleanupAction, type FeedFacts, type Snap, type TokenAccount } from "./rules.js";
-import { unavailable, type SessionOutcome, type SessionRecord, type SessionStore } from "./store.js";
+import { unavailable, type SessionCause, type SessionOutcome, type SessionRecord, type SessionStore } from "./store.js";
 import { transferFeedInstructions } from "./transfer.js";
 import { accounts, addressOk, evidence, fence, fenced, statuses, u64Ok, type Evidence } from "./evidence.js";
 
@@ -626,8 +626,12 @@ async function replanFailed(host: SessionHost, rpc: Rpc, rec: SessionRecord, e: 
 
 async function refund(host: SessionHost, rpc: Rpc, rec: SessionRecord, cause: unknown): Promise<never> {
   if (await mayHaveCreated(rpc, rec, host.rpcUrl)) throw cause;
-  const c = MimirError.from(cause), why = { code: String(c.code), message: c.message, ...(c.components ? { components: c.components } : {}), ...(c.pools ? { pools: c.pools } : {}),
-    ...(c.size ? { size: c.size } : {}), ...(c.rows ? { rows: c.rows } : {}) };
+  const c = MimirError.from(cause), detail = (() => {
+    try { return typeof c.cause === "string" ? c.cause : c.cause instanceof Error ? c.cause.message : c.cause == null ? "" : JSON.stringify(c.cause, (_k, v) => typeof v === "bigint" ? String(v) : v); }
+    catch { return ""; }
+  })();
+  const why: SessionCause = { code: String(c.code), message: c.message, ...(c.components ? { components: c.components } : {}), ...(c.pools ? { pools: c.pools } : {}),
+    ...(c.size ? { size: c.size } : {}), ...(c.rows ? { rows: c.rows } : {}), ...(detail && detail !== c.message ? { detail } : {}) };
   const r = await cleanup(host, rpc, rec, { action: "refund", finished: false, cause: why });
   throw Object.assign(new MimirError("SESSION_REFUNDED", `nothing was created; ${r.lamports} lamports went back to ${rec.owner} (${c.message})`, "never", { cause }),
     { returnedLamports: r.lamports, colaRaw: r.colaRaw, burnedColaRaw: r.burnedColaRaw, left: r.left, cause: why, finished: false });
@@ -779,12 +783,12 @@ export async function chainFacts(rpc: Rpc, rec: SessionRecord, rpcUrl: string) {
 /** Finish or refund every session in the store, each under its lock. */
 export type Resumed = { address: string; action: Action | "error" | "missing" | "unknown" | "busy"; owner?: string; kind?: "feed" | "index"; returnedLamports?: bigint; error?: MimirError;
   /** Clean-up results: true after the NFT transfer landed (with `feed`), false for a refund (with its `cause`). */
-  finished?: boolean; feed?: string; cause?: { code: string; message: string }; left?: string[]; burnedColaRaw?: bigint;
+  finished?: boolean; feed?: string; cause?: SessionCause; left?: string[]; burnedColaRaw?: bigint;
   /** This record no longer holds its creation: a click may start a new session. */
   retired?: boolean;
   /** The stored outcome of a finished record, only beside a current-chain decision of wait / keep / delete. */
   history?: SessionHistory };
-export type SessionHistory = { action: SessionOutcome["action"]; finished: boolean; returnedLamports: bigint; feed?: string; cause?: { code: string; message: string } };
+export type SessionHistory = { action: SessionOutcome["action"]; finished: boolean; returnedLamports: bigint; feed?: string; cause?: SessionCause };
 /** A stored outcome counts only when well-formed, bound to its own record's address, owner, kind, creation and feed, and with a proven completion. */
 const trusted = (rec: SessionRecord, o: SessionOutcome | undefined): o is SessionOutcome & { finished: boolean } => !!o && typeof o === "object" && ["transfer", "refund", "cleanup"].includes(o.action)
   && o.address === rec.address && o.owner === rec.owner && o.kind === rec.kind && o.id === canon(rec.args) && typeof o.finished === "boolean" && typeof o.returnedLamports === "string" && /^\d+$/.test(o.returnedLamports)

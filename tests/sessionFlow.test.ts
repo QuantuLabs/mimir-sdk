@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import bs58 from "bs58";
 import { MimirError } from "../src/easy/error.js";
+import type { Mimir, SessionError } from "../src/root.js";
 import {
   accountJson, amountOf, apply, assetData, assertDestinations, ata, ATA_P, chainFacts, COLA, compileMimirBetaTransactionV1,
   CREATE_DEBIT, drain, FAKE, FEED, feedData, feedOf, host, idOf, isolate, logged, MIMIR, OWNER, patchSend, previewSession,
@@ -1181,7 +1182,8 @@ for (const [kind, stale, landedKinds, code] of [["create+price", 1, ["buy-cola",
   assert.deepEqual([out, s.landed, s.chain.has(S), tokensOf(S)], [code, landedKinds, false, 0], `${kind} stale ${stale}`);
   for (const r of await store.list()) await store.delete(r.address);
 }
-// An index component refused before the deposit keeps its code, component and cause; refused after it, the refund's cause keeps them too, stored as well.
+// An index component refused before the deposit keeps its code, component and cause; refused after it, the refund's cause keeps them too, with
+// the refusal's own diagnostic once, stored as well; an app reads them through the public types, live, resumed and stored alike.
 {
   reset();
   const child = "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263", refusal = () => new MimirError("COMPOSITE_CHILD_MULTI_ROW",
@@ -1190,17 +1192,20 @@ for (const [kind, stale, landedKinds, code] of [["create+price", 1, ["buy-cola",
   await assert.rejects(startSession({ ...base, plan: async () => { throw refusal(); } } as never, "index", { ticker: "IDX", components: [] }),
     (e: MimirError) => e.code === "COMPOSITE_CHILD_MULTI_ROW" && JSON.stringify(e.components) === JSON.stringify([child]) && e.cause === "it is not active");
   const late = { ...base, create: () => Promise.reject(refusal()) };
-  const e = await startSession(late as never, "feed", { mint: "M" }).then(() => null, (x: MimirError & { cause?: { code: string; components?: string[] } }) => x);
-  assert.deepEqual([e?.code, e?.cause?.code, e?.cause?.components], ["SESSION_REFUNDED", "COMPOSITE_CHILD_MULTI_ROW", [child]]);
+  const e = await startSession(late as never, "feed", { mint: "M" }).then(() => null, (x: SessionError) => x);
+  assert.deepEqual([e?.code, e?.cause?.code, e?.cause?.components, e?.cause?.detail], ["SESSION_REFUNDED", "COMPOSITE_CHILD_MULTI_ROW", [child], "it is not active"]);
   assert.deepEqual((await store.get(await sessionOf()))?.outcome?.cause, e?.cause);
+  const resumed: Awaited<ReturnType<Mimir["resumeSession"]>> = await resumeSession(host(), await sessionOf()), again = resumed.cause ?? resumed.history?.cause;
+  assert.deepEqual([again?.code, again?.components, again?.pools, again?.size, again?.rows, again?.detail], ["COMPOSITE_CHILD_MULTI_ROW", [child], undefined, undefined, undefined, "it is not active"]);
   for (const r of await store.list()) await store.delete(r.address);
   // A size refusal keeps its measured size and the pool to remove; a refused mix keeps its rows.
   const size = { keys: 69, bytes: null, maxKeys: 64, maxBytes: 4096 }, rows = [{ index: 1, pool: "P2", recipe: "current-point", shareBps: 5000 }];
   for (const [code, named] of [["TRANSACTION_TOO_LARGE", { pools: ["P2"], size }], ["CLASSIC_BOUNDED_WEIGHT_INSUFFICIENT", { rows }]] as const) {
     reset();
     const refused = { ...base, create: () => Promise.reject(new MimirError(code, "refused", "never", named)) };
-    const f = await startSession(refused as never, "feed", { mint: "M" }).then(() => null, (x: MimirError & { cause?: object }) => x);
-    assert.deepEqual([f?.code, f?.cause], ["SESSION_REFUNDED", { code, message: "refused", ...named }]);
+    const f = await startSession(refused as never, "feed", { mint: "M" }).then(() => null, (x: SessionError) => x);
+    assert.deepEqual([f?.code, f?.cause, f?.cause?.pools, f?.cause?.size, f?.cause?.rows], ["SESSION_REFUNDED", { code, message: "refused", ...named },
+      "pools" in named ? named.pools : undefined, "size" in named ? named.size : undefined, "rows" in named ? named.rows : undefined]);
     assert.deepEqual((await store.get(await sessionOf()))?.outcome?.cause, f?.cause);
     for (const r of await store.list()) await store.delete(r.address);
   }
