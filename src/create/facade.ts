@@ -473,10 +473,10 @@ const samePlan = (plan: FeedPlan, feedId: string | undefined, feed = plan.feed) 
 export function prepareStep(plan: FeedPlan, index: number): Promise<PreparedStep> {
   return prepareStepRaw(plan, index).catch(typed);
 }
-/** A native default that cannot publish a Fresh first price now (oracle not ready, first price not Fresh): it falls back to spot, labelled. */
+/** A native default that cannot publish a Fresh first price now (oracle not ready, first price not Fresh): it falls back to spot, labelled. A refusal to rebuild now is not one. */
 const nativeFallback = (args: FeedArgs, recipes: readonly Recipe[], e: unknown): e is MimirError => {
   if ((args.recipe !== undefined && !args.autoRecipe) || !recipes.includes('native-bounded') ||
-      !(e instanceof MimirError) || (e.code !== 'CLASSIC_NATIVE_NOT_READY' && e.code !== 'UNPRICEABLE')) return false;
+      !(e instanceof MimirError) || (e.code !== 'CLASSIC_NATIVE_NOT_READY' && e.code !== 'UNPRICEABLE') || e.retry === 'now') return false;
   if (args.require && !args.spotMeetsRequire) throw new MimirError('NO_POOL', 'Native pricing is unavailable and the spot fallback fails the requested market-grade or minimum score requirement.', 'never',
     { cause: e, hint: 'Wait for native pricing to recover. If you already bought COLA, pass after: error.signatures to reuse it.' });
   return true;

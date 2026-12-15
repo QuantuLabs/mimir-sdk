@@ -5,6 +5,7 @@ import { bytesAddress } from '../../src/beta/bytes.js';
 import { MimirBetaCollateralRequiredError } from '../../src/beta/errors.js';
 import { MimirError } from '../../src/easy/error.js';
 import * as V1Create from '../../src/create/v1-create.js';
+import { UnpriceableFeedError } from '../../src/create/errors.js';
 import { SOL_MINT } from '../mimir/fixtures.js';
 
 const mint = bytesAddress(new Uint8Array(32).fill(1)), pool = bytesAddress(new Uint8Array(32).fill(2)), payer = bytesAddress(new Uint8Array(32).fill(3));
@@ -24,11 +25,13 @@ let adapterType = 2;
 mock.module(new URL('../../src/create/discovery.ts', import.meta.url).href, { namedExports: {
   resolveEligiblePoolsSplit: async (_rpc: unknown, _mint: string, quoteMint: string) => [{ pool, family: adapterType === 2 ? 'raydium-cpmm' : 'meteora-dlmm', quoteMint,
     minDepthTo50BpsNative: quoteMint === SOL_MINT ? 200n * 10n ** 9n : 20_000n * 10n ** 6n, creation: { adapterType, adapterVersion: 0 } }] } });
-let late = false;
+let late = false, busy = false;
 const attempts: string[] = [];
 mock.module(new URL('../../src/create/v1-create.ts', import.meta.url).href, { namedExports: { ...V1Create,
   prepareV1SimpleFeed: async (_deps: unknown, args: { recipes?: string[] }) => {
     attempts.push(args.recipes?.[0] ?? 'default');
+    // As the first-price simulation refuses a refresh the program answers StaleSourceActivity (15): rebuild now.
+    if (args.recipes && busy) throw new UnpriceableFeedError('ABC: its first price fails (StaleSourceActivity). Choose other pools. Nothing was sent.', { retry: 'now', cause: 15 });
     if (args.recipes && (!late || attempts.length > 1)) throw new MimirError(late ? 'UNPRICEABLE' : 'CLASSIC_NATIVE_NOT_READY', 'idle pool', 'later');
     throw new MimirBetaCollateralRequiredError({ feedId: payer, requiredAmountRaw: 1n, decimals: 0, accountMissing: false } as never);
   } } });
@@ -94,5 +97,24 @@ for (const input of inputs) {
   const again = await prepareFeed(plan.args);
   assert.deepEqual([attempts, again.warnings.some((w) => w.startsWith('reduced security'))], [['native-bounded', 'native-bounded', 'default'], true]);
   assert.deepEqual([...new Set(urls)], [custom]);
+}
+// A native first price answering `now` (busy) is not native unavailability: planned or at a later step, explicit, automatic or required
+// market-grade, it reaches the caller to rebuild, and the plan keeps its native recipe.
+{
+  adapterType = 2; late = true; attempts.length = 0;
+  const { prepareFeed, prepareStep } = await import('../../src/create/facade.js');
+  const plan = await prepareFeed({ payer, ticker: 'ABC', baseMint: mint, quote: 'USDC', pools: [pool] });
+  assert.deepEqual(plan.args.recipe, ['native-bounded']);
+  busy = true;
+  const outcomes: unknown[] = [];
+  for (const more of [{ recipe: 'native-bounded' }, {}, { require: 'market-grade' }] as const) {
+    attempts.length = 0;
+    outcomes.push(await mimir.createFeed({ ...args, pools: [pool], ...more }).then(() => 'planned', (e: MimirError) => [e.code, e.retry, [...attempts]]));
+  }
+  attempts.length = 0;
+  outcomes.push(await prepareStep(plan, 0).then(() => 'built', (e: MimirError) => [e.code, e.retry, [...attempts], plan.args.recipe]));
+  busy = false;
+  const now = ['UNPRICEABLE', 'now', ['native-bounded']];
+  assert.deepEqual(outcomes, [now, now, now, [...now, ['native-bounded']]]);
 }
 console.log('auto spot keeps endpoints: ok');
