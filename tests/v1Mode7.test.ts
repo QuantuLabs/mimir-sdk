@@ -6,7 +6,7 @@ import { bytesAddress } from "../src/beta/bytes.js";
 import type { MimirBetaInstruction } from "../src/beta/types.js";
 import {
   decodeV1ClassicFeed, decodeV1CompositeFeed, encodeMimirV1CreateCompositeData, findMimirV1AdminConfigPda, findMimirV1ChildSnapshotSourceConfig,
-  MIMIR_V1_CREATE_MODE, MIMIR_V1_MODE7_DEFAULT_MAX_COMPONENT_SNAPSHOT_AGE_SLOTS, mimirV1ClassicPublishedQuote, mimirV1CompositeShape,
+  MIMIR_V1_CREATE_MODE, MIMIR_V1_MODE7_DEFAULT_MAX_COMPONENT_SNAPSHOT_AGE_SLOTS, mimirV1ClassicPublishedQuote, mimirV1CompositeShape, mimirV1SnapshotChildren,
   mimirV1Mode7ChildReceiptBound, mimirV1Mode7ChildRefusal,
   planMimirV1ChildFirstRefresh, planMimirV1Mode7CompositeCreation, prepareMimirV1CompositeRefresh, prepareMimirV1Mode7CompositeCreation,
 } from "../src/v1/index.js";
@@ -176,6 +176,12 @@ const view = (d: Uint8Array) => new DataView(d.buffer, d.byteOffset, d.byteLengt
   assert.throws(() => mimirV1CompositeShape({ quoteMint: quote, children: [one, native], components: [{ childSnapshot: true }, {}] }),
     /cannot include a DUAL or Raydium CPMM native row/);
   mimirV1CompositeShape({ quoteMint: quote, children: [one, native] });
+  // Beside a several-row child a creator reads it through its snapshot; alone, or as a DUAL row, it stays embedded.
+  const several = { ...one, header: { ...one.header, n: 2 } }, dual = decodeV1ClassicFeed(b64(cpmm.accounts[cpmm.request.feed].data), cpmm.request.feed);
+  assert.deepEqual(mimirV1SnapshotChildren([several, native, one, undefined]), [true, true, false, false]);
+  assert.deepEqual(mimirV1SnapshotChildren([one, native]), [false, false]);
+  assert.deepEqual(mimirV1SnapshotChildren([several, dual]), [true, false]);
+  mimirV1CompositeShape({ quoteMint: quote, children: [one, native], components: [{ childSnapshot: true }, { childSnapshot: true }] });
 }
 
 // Refresh: a mode-7 row passes its child account only (no pool rediscovery) and counts 0 in the tag 87 fee cap.

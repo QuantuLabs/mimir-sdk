@@ -13,13 +13,13 @@ import { MimirBetaCollateralRequiredError } from '../../src/beta/errors.js';
 const payer = '6Ba7yenKXHuauCn451XN8UotWgKtZyvxPMFwcPZza2Kz', composite = 'Bb4vQ7vh6ftkZqHpZ7zFNu3eDeGHQzVdcBbSxLfzNJ2E';
 const SOL = 'So11111111111111111111111111111111111111112', CBBTC = 'cbbtcf3aa214zXHbiAZQwf4122FBYbraNdFqgw4iMij', USDC = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
 const LONE = 'DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263';
-const shape = new Map<string, { n: number; base: string; asset?: string; point?: boolean }>();
+const shape = new Map<string, { n: number; base: string; asset?: string; point?: boolean; native?: boolean }>();
 let journeys = 0;
 mock.module(new URL('../../src/v1/decoders.ts', import.meta.url).href, { namedExports: { ...Decoders, decodeV1ClassicFeed: (data: Uint8Array, address: Address) => {
   const v1 = Decoders.decodeV1ClassicFeed(data, address), s = shape.get(address);
   if (!s) return v1;
   const image = new Uint8Array(v1.definition.feedImage); image.set(getAddressEncoder().encode(s.base as Address), K.CFG_OFFSET_BASE_MINT);
-  const rows = s.point ? [{ ...v1.rows[0]!, descriptor: { ...v1.rows[0]!.descriptor, mode: C.MODE_CURRENT_POINT } }] : v1.rows;
+  const rows = s.point || s.native ? [{ ...v1.rows[0]!, descriptor: { ...v1.rows[0]!.descriptor, mode: s.point ? C.MODE_CURRENT_POINT : C.MODE_NATIVE_BOUNDED } }] : v1.rows;
   return { ...v1, rows, header: { ...v1.header, n: s.n }, owner: { ...v1.owner, identityAsset: (s.asset ?? null) as never }, definition: { ...v1.definition, feedImage: image } };
 } } });
 mock.module(new URL('../../src/create/v1-create.ts', import.meta.url).href, { namedExports: { ...V1Create,
@@ -69,6 +69,13 @@ assert.deepEqual((await planComposite({ ...args, components: [{ feed: solOne, qu
 // A mint with only a multi-row classic: that classic, as a snapshot child.
 assert.deepEqual((await planComposite({ ...args, components: [{ feed: LONE, quantity: '1' }, { feed: 'BTC', quantity: '1' }] })).components.map((c) => [c.feed, c.snapshot ?? false]),
   [[loneMulti, true], [btcMulti, true]]);
+// A one-row Raydium CPMM native classic: a snapshot child beside a multi-row one, embedded between one-row classics.
+shape.set(solOne, { n: 1, base: SOL, native: true });
+assert.deepEqual((await planComposite({ ...args, components: [{ feed: solOne, quantity: '1' }, { feed: 'BTC', quantity: '1' }] })).components.map((c) => [c.feed, c.snapshot ?? false]),
+  [[solOne, true], [btcMulti, true]]);
+assert.deepEqual((await planComposite({ ...args, components: [{ feed: solOne, quantity: '1' }, { feed: btcOne, quantity: '1' }] })).components.map((c) => [c.feed, c.snapshot ?? false]),
+  [[solOne, false], [btcOne, false]]);
+shape.set(solOne, { n: 1, base: SOL });
 console.log('component resolution: ok');
 
 // A multi-row feed that cannot be a snapshot child (owner-transferred, current-point row): COMPOSITE_CHILD_MULTI_ROW naming the feed and the reason,

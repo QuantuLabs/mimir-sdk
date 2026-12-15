@@ -750,3 +750,29 @@ it('a mixed index (one multi-row, one one-row child) embeds the one-row child as
     children: [{ feed: feeds[0]!, quantityX64: 1n << 64n }, { feed: feeds[1]!, quantityX64: 1n << 64n, embedded: true }], ...d.policy });
   expect([d.feedId, d.core]).toEqual([plan.feedId, plan.instructions]);
 });
+
+it('a one-row Raydium CPMM native child beside a multi-row child is read through its snapshot, as planMimirV1Mode7CompositeCreation does', async () => {
+  const load = (name: string) => JSON.parse(readFileSync(`tests/fixtures/v1Refresh/${name}.json`, 'utf8'));
+  const bytesOf = (f: { accounts: Record<string, { data: string }>; request: { feed: string } }) => Uint8Array.from(Buffer.from(f.accounts[f.request.feed]!.data, 'base64'));
+  const L = V1.V1Layout, sources = load('usdc_2src_clmm_orca'), two = bytesOf(sources), native = bytesOf(load('usdc_cpmm_dual'));
+  native[L.CLASSIC_ROWS + L.ROW_DESCRIPTOR + L.D_TEMPORAL_KIND] = L.TEMPORAL_NONE;
+  const store = new Map<Address, Acc>(Object.entries(sources.accounts as Record<string, { owner: string; data: string }>).map(([a, x]) =>
+    [a as Address, { owner: x.owner as Address, executable: false, data: Uint8Array.from(Buffer.from(x.data, 'base64')) }]));
+  const quoteMint = V1.mimirV1ClassicPublishedQuote(two), ids = [addr(87), addr(88)], feeds: Address[] = [];
+  expect(V1.mimirV1ClassicPublishedQuote(native)).toBe(quoteMint);
+  for (const [k, id] of ids.entries()) {
+    const [feed] = await V1.findMimirV1ClassicFeedPda(programId, id), bytes = k ? native : two;
+    bytes.set(getAddressEncoder().encode(feed), 48); bytes.set(getAddressEncoder().encode(id), 16);
+    store.set(feed, { owner: programId, executable: false, data: bytes }); feeds.push(feed);
+  }
+  const row = V1.decodeV1ClassicFeed(native, feeds[1]!).rows[0]!.descriptor;
+  expect([V1.decodeV1ClassicFeed(native, feeds[1]!).header.n, row.adapterType, row.mode, row.temporalKind]).toEqual([1, 2, L.MODE_NATIVE_BOUNDED, L.TEMPORAL_NONE]);
+  const rpc = await chain(store);
+  await asTreasury(store);
+  const input = { authority: payer, ticker: 'CPMMN', quoteMint, displayName: '', policy: compositePolicy, components: ids.map((feedId) => ({ feedId, quantityX64: 1n << 64n })) };
+  const d = await draftV1Composite(deps(rpc), input as never);
+  expect([d.mode7, d.policy.maxComponentSnapshotAgeSlots]).toEqual([true, 64]);
+  const plan = await V1.planMimirV1Mode7CompositeCreation({ programId, payer, ticker: 'CPMMN', quoteMint, read: async (a) => store.get(a)?.data ?? null,
+    children: feeds.map((feed) => ({ feed, quantityX64: 1n << 64n })), ...d.policy });
+  expect([d.feedId, d.core]).toEqual([plan.feedId, plan.instructions]);
+});

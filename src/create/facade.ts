@@ -18,6 +18,7 @@ import { isMimirClassicIntervalRecipe, type MimirClassicRowRecipe } from '../bet
 import type { MimirBetaEligiblePool } from '../beta/discovery.js';
 import { deriveMimirV1ClassicFeedId, findMimirV1AdminConfigPda, findMimirV1AssociatedTokenAddress, findMimirV1ClassicFeedPda, findMimirV1RegistryPda, findMimirV1SourceConfigAddress, findMimirV1TickerClaimPda, mimirV1CompositeRefreshFeeCap, planMimirV1ChildFirstRefresh } from '../v1/build.js';
 import { mimirV1RefreshComputeUnitLimit } from '../v1/cost.js';
+import { mimirV1SnapshotChildren } from '../v1/composite.js';
 import { mimirV1Mode7ChildRefusal } from '../v1/mode7.js';
 import { MIMIR_FUSED_CLASSIC_TAG } from '../beta/classicExecution.js';
 import { compositeFit, prepareV1SimpleFeed, prepareV1CompositeFeedJourney, observeV1Operation, type V1CreationDependencies } from './v1-create.js';
@@ -773,9 +774,10 @@ async function compositeContext(args: CompositeArgs): Promise<CompositeContext> 
     if (refusal) fail('COMPOSITE_CHILD_MULTI_ROW', `${given}: feed ${feeds[i]} has ${v1.header.n} rows and cannot be read as a snapshot: ${refusal}`);
     return v1;
   }));
+  const snapshot = mimirV1SnapshotChildren(v1s);
   const components = v1s.map((v1, i) => ({ feed: feeds[i]! as string, feedId: getAddressDecoder().decode(v1.feedId) as string,
     ticker: (() => { try { return decodeMimirBetaTicker(v1.definition.ticker); } catch { return args.components[i]!.feed; } })(), quantityX64: quantities[i]!,
-    ...(v1.header.n >= 2 ? { snapshot: true as const } : {}) }));
+    ...(snapshot[i] ? { snapshot: true as const } : {}) }));
   if (new Set(components.map((c) => c.feedId)).size !== components.length) fail('INVALID_INPUT', 'a component appears twice');
   const deps = { deployment: MIMIR_MAINNET_DEPLOYMENT, rpc, rpcUrl, rowVectors: rowVectorsOf(rpcUrl), isTransportError } as unknown as V1CreationDependencies;
   const authority = args.payer as Address;

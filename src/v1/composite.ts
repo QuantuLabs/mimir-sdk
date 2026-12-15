@@ -84,6 +84,20 @@ export interface MimirV1CompositeShape {
 }
 
 /**
+ * The children an index reads through their published snapshot (mode 7): every Classic with several rows and, beside one, a one-row
+ * Raydium CPMM native Classic, whose embedded row cannot sit beside a mode-7 row.
+ */
+export function mimirV1SnapshotChildren(children: readonly (Readonly<{ header: Readonly<{ n: number }>;
+  rows: readonly Readonly<{ descriptor: Readonly<{ adapterType: number; mode: number; temporalKind: number }> }>[] }> | undefined)[]): boolean[] {
+  const several = children.map((f) => !!f && f.header.n >= 2);
+  if (!several.some(Boolean)) return several;
+  return children.map((f, i) => {
+    const d = f?.rows[0]?.descriptor;
+    return several[i]! || !!d && d.adapterType === ADAPTER.CPMM && d.mode === C.MODE_NATIVE_BOUNDED && d.temporalKind !== C.TEMPORAL_DUAL_NATIVE_POINT_V1;
+  });
+}
+
+/**
  * CREATE_COMPOSITE shape from the decoded children (data order) and the SOL feed. Embedded children use their single row,
  * snapshot children use their published quote and one full binding. A SOL-quoted child brings the SOL feed's rows as the converter (s = its n). The SOL feed may also be a
  * child. Length as the program geometry: rows, converter block, child memberships (a CPMM non-DUAL row becomes the derived

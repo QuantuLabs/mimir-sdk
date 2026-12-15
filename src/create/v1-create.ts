@@ -2,7 +2,7 @@ import { getAddressDecoder, getAddressEncoder, type Address } from '@solana/kit'
 import { quoteTxV1Fee } from './txv1-fee.js';
 import { decodeV1ClassicFeed, decodeV1CompositeFeed, decodeV1Descriptor } from '../v1/decoders.js';
 import { deriveMimirV1ClassicFeedId, deriveMimirV1CompositeFeedId, findMimirV1AdminConfigPda, findMimirV1AssociatedTokenAddress, findMimirV1ChildSnapshotSourceConfig, findMimirV1ClassicFeedPda, findMimirV1CompositePda, findMimirV1FreeClassicVariant, findMimirV1GenerationCounterPda, findMimirV1OneCharAllowancePda, findMimirV1RegistryPda, findMimirV1SourceConfigAddress, findMimirV1TickerClaimPda, findMimirV1TreasuryPda, computeMimirV1CompositeActivationFeeLamports, computeMimirV1TickerTariff, buildMimirV1FusedClassicRefreshInstruction, buildMimirV1FusedCompositeRefreshInstruction, mimirV1CompositeRefreshFeeCap } from '../v1/build.js';
-import { findMimirV1SolFeedPda, planMimirV1CompositeCreationFromFeeds, mimirV1CompositeParamRows, mimirV1CompositeShape } from '../v1/composite.js';
+import { findMimirV1SolFeedPda, planMimirV1CompositeCreationFromFeeds, mimirV1CompositeParamRows, mimirV1CompositeShape, mimirV1SnapshotChildren } from '../v1/composite.js';
 import { prepareMimirV1ClassicCreation } from '../v1/definition.js';
 import * as V1Layout from '../v1/layout/index.js';
 import { mimirV1RefreshComputeUnitLimit } from '../v1/cost.js';
@@ -604,11 +604,10 @@ async function compositeTarget(program: Address, args: Pick<PrepareCompositeFeed
 
 const rowQuote = (f: ReturnType<typeof decodeV1ClassicFeed>) =>
   getAddressDecoder().decode(f.rows[0]!.source.subarray(V1Layout.SRC_OFFSET_QUOTE_MINT, V1Layout.SRC_OFFSET_QUOTE_MINT + 32));
-/** A child with several rows is read through its published snapshot (mode 7); its quote is the published one. */
-const isSnapshotChild = (f: ReturnType<typeof decodeV1ClassicFeed>) => f.header.n >= 2;
-const childQuote = (f: ReturnType<typeof decodeV1ClassicFeed>, data: Uint8Array) => isSnapshotChild(f) ? mimirV1ClassicPublishedQuote(data) : rowQuote(f);
-const snapshotIds = (feeds: readonly (ReturnType<typeof decodeV1ClassicFeed> | undefined)[]) =>
-  new Set(feeds.flatMap((f) => f && isSnapshotChild(f) ? [addressOf(f.feedId)] : []));
+/** A child read through its published snapshot (mode 7, `mimirV1SnapshotChildren`) quotes its published quote. */
+const childQuote = (f: ReturnType<typeof decodeV1ClassicFeed>, data: Uint8Array, snapshot: boolean) => snapshot ? mimirV1ClassicPublishedQuote(data) : rowQuote(f);
+const snapshotIds = (feeds: readonly (ReturnType<typeof decodeV1ClassicFeed> | undefined)[], snapshot: readonly boolean[]) =>
+  new Set(feeds.flatMap((f, i) => f && snapshot[i] ? [addressOf(f.feedId)] : []));
 const rowPool = (f: ReturnType<typeof decodeV1ClassicFeed>) =>
   getAddressDecoder().decode(f.rows[0]!.source.subarray(V1Layout.SRC_OFFSET_POOL_OR_MARKET, V1Layout.SRC_OFFSET_POOL_OR_MARKET + 32));
 
@@ -651,7 +650,7 @@ export async function draftV1Composite(deps: V1CreationDependencies, args: Prepa
   if (quiet >= 0) betaError('INVALID_ARGUMENT', `${ordered[quiet]!.feed} is a legacy source-flag-2 feed, which is unsupported and cannot be used by an index`);
   const solAccount = solFeed ? read[solChild ? 1 + ordered.findIndex((c) => c.feed === solFeed) : ordered.length + 1] : undefined;
   const sol = solFeed && solAccount?.owner === program ? { address: solFeed, feed: decodeV1ClassicFeed(solAccount.data, solFeed) } : undefined;
-  const snapshot = feeds.map(isSnapshotChild), mode7 = snapshot.some(Boolean), embedded = feeds.filter((_, i) => !snapshot[i]);
+  const snapshot = mimirV1SnapshotChildren(feeds), mode7 = snapshot.some(Boolean), embedded = feeds.filter((_, i) => !snapshot[i]);
   if (mode7) {
     if (ordered.some((c) => projected.has(c.feed))) betaError('INVALID_ARGUMENT', 'an index with a multi-row component is created over existing feeds: create the new components first');
     if (feeds.some((f) => f.owner.identityAsset)) betaError('INVALID_ARGUMENT', 'owner-transferred components are not supported in an index with a multi-row component');
@@ -660,9 +659,9 @@ export async function draftV1Composite(deps: V1CreationDependencies, args: Prepa
       if (refusal) betaError('INVALID_ARGUMENT', `${ordered[i]!.feed} cannot be a multi-row component: ${refusal}`, ordered[i]!.feed);
     });
   }
-  const solQuoted = feeds.some((f, i) => childQuote(f, read[i + 1]?.data as Uint8Array) !== args.quoteMint);
+  const solQuoted = feeds.some((f, i) => childQuote(f, read[i + 1]?.data as Uint8Array, snapshot[i]!) !== args.quoteMint);
   mimirV1CompositeShape({ quoteMint: args.quoteMint, children: feeds, components: snapshot.map((childSnapshot) => ({ childSnapshot })), ...(sol ? { solFeed: sol } : {}) });
-  const { feedId, composite, bump } = await compositeTarget(program, args, mode7 ? await orderedChildren(program, args.components, snapshotIds(feeds)) : ordered, solQuoted);
+  const { feedId, composite, bump } = await compositeTarget(program, args, mode7 ? await orderedChildren(program, args.components, snapshotIds(feeds, snapshot)) : ordered, solQuoted);
   const records = feeds.map((f) => ({ creator: f.owner.creator!, identityAsset: f.owner.identityAsset }));
   const assets = records.map((r) => r.identityAsset);
   const observedSlot = BigInt(await (deps.rpc as unknown as SlotRpc).getSlot({ commitment: 'confirmed' }).send());
@@ -777,8 +776,9 @@ export async function prepareV1CompositeFeed(deps: V1CreationDependencies, args:
     const program = programOf(deps), byRow = await orderedChildren(program, args.components);
     const children = (await new FinalizedRpcReader(observer.rpc as never, 'confirmed').accounts(byRow.map(c => c.feed), landedSlotOf(args))).value;
     const decoded = children.map((child, i) => child?.owner === program ? decodeV1ClassicFeed(child.data, byRow[i]!.feed) : undefined);
-    const solQuoted = decoded.some((f, i) => f && childQuote(f, children[i]!.data) !== args.quoteMint);
-    const ordered = await orderedChildren(program, args.components, snapshotIds(decoded));
+    const snapshot = mimirV1SnapshotChildren(decoded);
+    const solQuoted = decoded.some((f, i) => f && childQuote(f, children[i]!.data, snapshot[i]!) !== args.quoteMint);
+    const ordered = await orderedChildren(program, args.components, snapshotIds(decoded, snapshot));
     const { feedId, composite } = await compositeTarget(program, args, ordered, solQuoted);
     const draft = { schema: 'mimir-v1-composite-draft', programId: program, authority: args.authority, ticker: args.ticker, feedId,
       components: ordered.map(c => ({ feedId: c.feedId, quantityX64: c.quantityX64.toString() })) };
@@ -942,8 +942,9 @@ export async function prepareV1CompositeFeedJourney(deps: V1CreationDependencies
     feed: (await findMimirV1ClassicFeedPda(program, c.feedId))[0] })));
   const existingRead = existing.length ? (await reader.accounts(existing.map((c) => c.feed), coherence?.context.paidSlot())).value : [];
   const existingFeeds = existing.map((c, i) => existingRead[i]?.owner === program ? decodeV1ClassicFeed(existingRead[i]!.data, c.feed) : undefined);
-  const solQuotedFeeds = new Set(existing.flatMap((c, i) => existingFeeds[i] && childQuote(existingFeeds[i]!, existingRead[i]!.data) === SOL_MINT ? [c.feedId] : []));
-  const target = await compositeTarget(program, input, await orderedChildren(program, components, snapshotIds(existingFeeds)), input.quoteMint !== SOL_MINT && input.components.some((c) =>
+  const existingSnapshot = mimirV1SnapshotChildren(existingFeeds);
+  const solQuotedFeeds = new Set(existing.flatMap((c, i) => existingFeeds[i] && childQuote(existingFeeds[i]!, existingRead[i]!.data, existingSnapshot[i]!) === SOL_MINT ? [c.feedId] : []));
+  const target = await compositeTarget(program, input, await orderedChildren(program, components, snapshotIds(existingFeeds, existingSnapshot)), input.quoteMint !== SOL_MINT && input.components.some((c) =>
     c.createClassic ? c.createClassic.pool.quoteMint === SOL_MINT : solQuotedFeeds.has(c.feedId)));
   const rootReceipts = receiptsOf('root');
   const rootState = await receiptState(rpc, rootReceipts, undefined, observations => publish?.('root', observations));
