@@ -290,9 +290,7 @@ async function startLocked(host: SessionHost, kind: "feed" | "index", args: Reco
   host = tagged(host, address);
   const out = await host.store.lock(address, async () => {
     const rpc = rpcOf(host);
-    const d = await sizeDeposit(host, rpc, rec);
-    // The session address holds no SOL yet: the first-price verdict comes from the owner's funded wallet, before any deposit.
-    if (d.plan.unchecked) await host.plan({ ...rec, address: owner }, {});
+    const d = await checkedDeposit(host, rpc, rec, owner);
     const initial = approval(d.plan.maxRefreshFeeLamports ?? 0n, reducedSecurity(d.plan), d.plan.tariffColaRaw);
     rec.sessionApproval = reviewed ? { ...reviewed, tariffColaRaw: reviewed.tariffColaRaw ?? initial.tariffColaRaw } : initial;
     reviewedPlan(rec, d.plan);
@@ -308,8 +306,8 @@ async function startLocked(host: SessionHost, kind: "feed" | "index", args: Reco
 }
 
 /** §4 sizing, shared by the run and the dry run: the plan with this payer, a live COLA quote, the one deposit. */
-export async function sizeDeposit(host: Pick<SessionHost, "plan" | "buildSwap">, rpc: Rpc, rec: Pick<SessionRecord, "address" | "kind" | "args"> & Partial<SessionRecord>) {
-  const plan = await host.plan(rec as SessionRecord, {});
+export async function sizeDeposit(host: Pick<SessionHost, "plan" | "buildSwap">, rpc: Rpc, rec: Pick<SessionRecord, "address" | "kind" | "args"> & Partial<SessionRecord>, extra: object = {}) {
+  const plan = await host.plan(rec as SessionRecord, extra);
   const rent = (n: bigint) => readRentExemptLamports(rpc as never, n);
   const [rent0, rent165] = await Promise.all([rent(0n), rent(165n)]);
   const firstTransfer = firstTransferLamports((n) => rent0 + n * ((rent165 - rent0) / 165n));
@@ -324,10 +322,15 @@ export async function sizeDeposit(host: Pick<SessionHost, "plan" | "buildSwap">,
   const terms = { planLamports: plan.totalLamports, tokenAccountRent: plan.tariffColaRaw > 0n ? rent165 : 0n, rentMin0: rent0, colaIn, firstTransfer };
   return { plan, terms, rate, ...deposit(terms) };
 }
+/** The sizing of a session address without SOL: its first price is simulated with `owner` paying the fee and lending the deposit. */
+async function checkedDeposit(host: Pick<SessionHost, "plan" | "buildSwap">, rpc: Rpc, rec: Pick<SessionRecord, "address" | "kind" | "args">, owner?: string) {
+  const d = await sizeDeposit(host, rpc, rec);
+  return d.plan.unchecked && owner ? sizeDeposit(host, rpc, rec, { simulation: { payer: owner, lamports: d.lamports } }) : d;
+}
 /** The dry run of the session route: the plan and the exact first deposit for a fresh session address. Stores and signs nothing. */
-export async function previewSession(host: Pick<SessionHost, "rpcUrl" | "plan" | "buildSwap">, kind: "feed" | "index", args: Record<string, unknown>) {
+export async function previewSession(host: Pick<SessionHost, "rpcUrl" | "plan" | "buildSwap" | "wallet">, kind: "feed" | "index", args: Record<string, unknown>) {
   const address = bs58.encode(globalThis.crypto.getRandomValues(new Uint8Array(32)));
-  const d = await sizeDeposit(host, rpcOf(host), { address, kind, args });
+  const d = await checkedDeposit(host, rpcOf(host), { address, kind, args }, host.wallet?.address() ?? undefined);
   return { ...d.plan, session: { depositLamports: d.lamports, terms: d.terms } };
 }
 
@@ -515,7 +518,7 @@ async function continueSession(host: SessionHost, rec: SessionRecord, live: bool
     }
   }
   const planned = { current: plan };
-  let first: Plan | undefined = plan;
+  let first: Plan | undefined = plan, signed: SessionRecord["after"][number] | undefined;
   const sign: Facade.SignStep = async (step) => {
     const p = reviewedPlan(rec, planned.current, step), cost = (p.steps[step.index]?.kind === step.kind ? p.steps[step.index] : p.steps.find((x) => x.kind === step.kind))?.costLamports ?? step.review.debitLamports;
     const reserve = rent0 + big(rec.firstTransfer) + RETURN_FEE;
@@ -524,12 +527,12 @@ async function continueSession(host: SessionHost, rec: SessionRecord, live: bool
     const o = step.kind === "buy-cola" ? { bound: big(rec.colaCap) + step.review.networkFeeLamports + 2n * rent165, reserve, shortfall } : { bound: cost + STEP_SLACK, reserve };
     if (step.review.cola && step.review.cola.inputLamports > big(rec.colaCap)) refuse(step.kind, "the purchase input is above the session cap");
     const wire = await guarded(rpc, rec, step.kind, step.transaction, o);
-    rec.after.push({ kind: step.kind, signature: signatureOf(step.transaction, wire), lastValidBlockHeight: String(step.transaction.lastValidBlockHeight) });
-    await host.store.put(rec);
+    signed = { kind: step.kind, signature: signatureOf(step.transaction, wire), lastValidBlockHeight: String(step.transaction.lastValidBlockHeight) };
     return wire;
   };
   const onStep = async (e: Facade.StepEvent) => {
     if (e.state === "prepared" && e.kind !== "buy-cola") { step = e.kind; rec.feed = planned.current.feed; rec.ticker = planned.current.ticker; await host.store.put(rec); }
+    if (e.state === "signed" && signed) { rec.after.push(signed); signed = undefined; await host.store.put(rec); }
     try { await host.onStep?.(e); } catch (error) { stopped = true; throw error; }
   };
   let created: Created | undefined;

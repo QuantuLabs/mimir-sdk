@@ -1114,33 +1114,52 @@ await check("Finding 3: resume with large COLA jump refunds without mutating sto
 });
 assert.equal(failed, 0, `${failed} R2 checks failed`);
 
-// A plan without a first-price verdict (the session address holds no SOL yet) is judged with the owner's wallet before any deposit:
-// a refusal there stops the run with nothing funded or stored.
+// A plan without a first-price verdict (the session address holds no SOL yet) is made again for the session address, the owner's wallet
+// only paying the simulation and lending the deposit, before any deposit: a refusal there stops the run with nothing funded or stored;
+// the checked plan (here a spot fallback) sets the approval and the deposit; an approval it exceeds goes back to review unfunded.
 {
-  reset();
-  const base = host({}, { cap: 7n, step: 7n, warnings: [] }) as unknown as { plan: (rec: { address: string }) => Promise<object> }, planned: string[] = [], fundsBefore = s.fundCalls;
-  const judged = { ...base, plan: async (rec: { address: string }) => {
-    planned.push(rec.address);
-    if (rec.address === OWNER) throw new MimirError("UNPRICEABLE", "WIF · Orca pool abcd…wxyz: pool paused. Choose other pools. Nothing was sent.", "never");
-    return { ...await base.plan(rec), unchecked: "WIF: its payer has no SOL to simulate it" };
-  } };
-  await assert.rejects(startSession(judged as never, "feed", { mint: "M" }), (e: MimirError) => e.code === "UNPRICEABLE" && /pool paused/.test(e.message));
-  assert.deepEqual([planned.length, planned[1], s.fundCalls - fundsBefore, s.landed, await store.get(planned[0]!)], [2, OWNER, 0, [], undefined]);
+  type Sim = { payer: string; lamports: bigint };
+  const base = host({}, { cap: 7n, step: 7n, warnings: [] }) as unknown as { plan: (rec: { address: string }) => Promise<{ warnings: string[] }> }, planned: { address: string; simulation?: Sim }[] = [];
+  const judged = (checked: (plan: { warnings: string[] }) => object) => ({ ...base, plan: async (rec: { address: string }, extra: { simulation?: Sim }) => {
+    planned.push({ address: rec.address, ...(extra.simulation ? { simulation: extra.simulation } : {}) });
+    const plan = await base.plan(rec);
+    return extra.simulation || s.chain.has(rec.address) ? checked(plan) : { ...plan, unchecked: "WIF: its payer has no SOL to simulate it" };
+  } });
+  const sessionOnly = () => planned.every((p) => p.address === planned[0]!.address && p.address !== OWNER);
+  reset(); planned.length = 0;
+  let funds = s.fundCalls;
+  await assert.rejects(startSession(judged(() => { throw new MimirError("UNPRICEABLE", "WIF · Orca pool abcd…wxyz: pool paused. Choose other pools. Nothing was sent.", "never"); }) as never, "feed", { mint: "M" }),
+    (e: MimirError) => e.code === "UNPRICEABLE" && /pool paused/.test(e.message));
+  assert.deepEqual([planned.length, sessionOnly(), planned[1]?.simulation?.payer, (planned[1]?.simulation?.lamports ?? 0n) > 0n, s.fundCalls - funds, s.landed, await store.get(planned[0]!.address)],
+    [2, true, OWNER, true, 0, [], undefined]);
+  const spot = (plan: { warnings: string[] }) => ({ ...plan, warnings: [...plan.warnings, "reduced security: WIF of Orca cannot publish a Fresh native first price; spot instead"] });
+  reset(); planned.length = 0; funds = s.fundCalls;
+  const done = await startSession(judged(spot) as never, "feed", { mint: "M" });
+  assert.deepEqual([done.state, s.landed, s.fundCalls - funds, sessionOnly(), (await store.get(planned[0]!.address))?.sessionApproval?.reducedSecurity],
+    ["ready", ["buy-cola", "create+price", "transfer", "return"], 1, true, true]);
+  reset(); planned.length = 0; funds = s.fundCalls;
+  await assert.rejects(startSession(judged(spot) as never, "feed", { mint: "M", sessionApproval: { maxRefreshFeeLamports: 7n, reducedSecurity: false, tariffColaRaw: TARIFF } }),
+    (e: MimirError) => e.code === "REVIEW_CHANGED" && /reduced security/.test(e.message));
+  assert.deepEqual([s.fundCalls - funds, s.landed, await store.get(planned[0]!.address)], [0, [], undefined]);
+  for (const r of await store.list()) await store.delete(r.address);
 }
-// A step refused PLAN_STALE (retry now) after the purchase landed is rebuilt with that purchase as `after`, a bounded number of times;
-// past the bound the session refunds, so no SOL or bought COLA waits in it without the runner acting.
-for (const [stale, landedKinds, code] of [[1, ["buy-cola", "create+price", "transfer", "return"], null], [99, ["buy-cola", "return"], "SESSION_REFUNDED"]] as const) {
+// A step signed by the session, then refused PLAN_STALE (retry now) by the facade's signed simulation, was never sent: it is rebuilt
+// (the purchase too, with a landed purchase as `after`), a bounded number of times; past the bound the session refunds, so no SOL or
+// bought COLA waits in it without the runner acting.
+for (const [kind, stale, landedKinds, code] of [["create+price", 1, ["buy-cola", "create+price", "transfer", "return"], null], ["create+price", 99, ["buy-cola", "return"], "SESSION_REFUNDED"],
+  ["buy-cola", 1, ["buy-cola", "create+price", "transfer", "return"], null]] as const) {
   reset();
   let left: number = stale;
   const base = host({}, { cap: 7n, step: 7n, warnings: [] }) as unknown as { create: (...a: unknown[]) => Promise<unknown> };
   const flaky = { ...base, create: (rec: unknown, plan: unknown, sign: (step: { kind: string }) => Promise<Uint8Array>, onStep: unknown, after: unknown) =>
     base.create(rec, plan, async (step: { kind: string }) => {
-      if (step.kind === "create+price" && left-- > 0) throw new MimirError("PLAN_STALE", "create+price: the signed transaction no longer simulates; nothing was sent", "now");
-      return sign(step);
+      const wire = await sign(step);
+      if (step.kind === kind && left-- > 0) throw new MimirError("PLAN_STALE", `${kind}: the signed transaction no longer simulates; nothing was sent`, "now");
+      return wire;
     }, onStep, after) };
   const out = await startSession(flaky as never, "feed", { mint: "M" }).then(() => null, (e: MimirError) => e.code);
   const S = await sessionOf();
-  assert.deepEqual([out, s.landed, s.chain.has(S), tokensOf(S)], [code, landedKinds, false, 0], `stale ${stale}`);
+  assert.deepEqual([out, s.landed, s.chain.has(S), tokensOf(S)], [code, landedKinds, false, 0], `${kind} stale ${stale}`);
   for (const r of await store.list()) await store.delete(r.address);
 }
 // An index component refused before the deposit keeps its code, component and cause; refused after it, the refund's cause keeps them too, stored as well.

@@ -5,10 +5,10 @@ import { mock } from "node:test";
 import { MimirError } from "../src/easy/error.js";
 
 const PAYER = "6Ba7yenKXHuauCn451XN8UotWgKtZyvxPMFwcPZza2Kz", FEED = "Feed111111111111111111111111111111111111111", MINT = "EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm";
-let failNext: MimirError | undefined;
+let failNext: MimirError | undefined, existing: { feed: string; ticker: string; quote: string; creator: string; priced: boolean }[] = [];
 const runOpts: Record<string, unknown>[] = [], hosts: Record<string, unknown>[] = [];
 mock.module(new URL("../src/create/token.ts", import.meta.url).href, { namedExports: {
-  resolveToken: async (mint: string) => ({ mint, symbol: "WIF", verified: true, warnings: [] }), existingFeeds: async () => [], autoTicker: async () => "WIF" } });
+  resolveToken: async (mint: string) => ({ mint, symbol: "WIF", verified: true, warnings: [] }), existingFeeds: async () => existing, autoTicker: async () => "WIF" } });
 mock.module(new URL("../src/create/facade.ts", import.meta.url).href, { namedExports: { facadeRpc: () => ({}), typed: (e: unknown) => { throw e; },
   prepareFeed: async (args: Record<string, unknown>) => ({ kind: "feed", args, feed: FEED, ticker: "WIF", steps: [], totalLamports: 1n, warnings: [], tariffColaRaw: 0n }),
   createFeed: async (_p: unknown, opts: Record<string, unknown>) => {
@@ -34,6 +34,12 @@ assert.equal(e.code, "PENDING");
 assert.doesNotMatch(e.message, /after: error\.signatures/, "the session route never points to after: error.signatures");
 assert.equal(runOpts[0]!.wsUrl, WS, "#run gets wsUrl");
 assert.equal(hosts[0]!.wsUrl, WS, "the session host gets wsUrl");
+// The session plan stays bound to the session address: the owner's own unpriced feed is not resumed, and the owner only pays the simulation.
+existing = [{ feed: FEED, ticker: "WIF", quote: "USDC", creator: PAYER, priced: false }];
+const sessionPlan = await (hosts[0] as { plan: (rec: object, extra: object) => Promise<{ args: Record<string, unknown> }> })
+  .plan({ kind: "feed", args: { mint: MINT, pools: ["P1"], variant: "new" }, address: "S" }, { simulation: { payer: PAYER, lamports: 5n } });
+assert.deepEqual([sessionPlan.args.payer, sessionPlan.args.pools, sessionPlan.args.simulation], ["S", ["P1"], { payer: PAYER, lamports: 5n }]);
+existing = [];
 failNext = new MimirError("UNPRICEABLE", "WIF exists without a price yet: its first price fails ({\"Custom\":3}). Call again with after: error.signatures to retry it; nothing is bought or created again.", "later");
 const fp = await m.createFeed({ mint: MINT, pools: ["P1"], via: "session" }).catch((x) => x) as MimirError;
 assert.equal(fp.code, "UNPRICEABLE");

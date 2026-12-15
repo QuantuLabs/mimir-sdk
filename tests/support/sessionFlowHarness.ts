@@ -14,7 +14,7 @@ export const rent = (n: bigint | number) => (128n + BigInt(n)) * 6_960n;
 export const TARIFF = 1_000_000n, CREATE_DEBIT = 15_000_000n;
 
 export type Acc = { lamports: bigint; owner: string; data: Uint8Array };
-export type Ev = { kind: string; state: string };
+export type Ev = { kind: string; state: string; signature?: string };
 
 const txs = new Map<number, { payer: string; signers: string[]; instructions: { programAddress: string; accounts: { address: string; isSigner: boolean; isWritable: boolean }[]; data: Uint8Array }[]; lvbh: bigint; kind?: string }>();
 export const tokenData = (mint: string, owner: string, amount: bigint, frozen = false) => {
@@ -213,7 +213,7 @@ export const wallet = { address: () => OWNER, prompts: true, sign: async () => n
       .add(ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 1 }), ix); re.sign(OWNER_KEY); return re.serialize(); })() } : { signature: bs58.encode(new Uint8Array(64).fill(s.fundCalls)) };
   } };
 
-/** Today's run, step by step: prepared → sign (the guard) → signed → send → finalized; the plan is decided from chain state. */
+/** Today's run, step by step as the facade runs it: prepared → sign (the guard) → signed simulation → signed → send → finalized; the plan is decided from chain state. */
 export const host = (extra: Partial<Parameters<typeof startSession>[0]> = {}, price: { cap?: bigint; step?: bigint; warnings?: string[]; tariff?: bigint } = {}) => ({ rpcUrl: "http://x", rebroadcastMs: 1, store: logged, wallet: wallet as never,
   onStep: async (e: Ev) => { s.events.push(`${e.kind}:${e.state}`); if (s.rateMove && e.kind === "fund" && e.state === "finalized") s.quoteIn = 8_000_000n; if (s.abortAt === `${e.kind}:${e.state}`) { s.abortAt = undefined; throw new Error("tab killed"); } },
   plan: async (rec: { address: string }) => {
@@ -238,8 +238,8 @@ export const host = (extra: Partial<Parameters<typeof startSession>[0]> = {}, pr
       const wire = await sign({ kind: step.kind, index: 0, transaction: t, review: { debitLamports: BigInt(data.debit), networkFeeLamports: 5_000n,
         ...(step.kind === "buy-cola" ? { cola: { inputLamports: buyIn, minimumOutRaw: tariff } } : { firstPrice: true, maxRefreshFeeLamports: price.step ?? 0n }) } });
       const sig = bs58.encode(wire.subarray(16, 80));
+      await onStep({ kind: step.kind, state: "signed", signature: sig });
       assert.ok((await store.get(rec.address))!.after.some((a) => a.signature === sig), "write before act: the signature is stored before the send");
-      await onStep({ kind: step.kind, state: "signed" });
       const { outcome } = await submit(rpc as never, "", wire, sig, s.height + 150n) as { outcome: string };
       if (outcome === "failed") throw new MimirError("UNKNOWN", `${step.kind} failed`, "never");
       if (outcome === "expired") throw new MimirError("EXPIRED", `${step.kind} expired`, "now");

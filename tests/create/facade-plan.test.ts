@@ -10,9 +10,9 @@ const built = { plan: { feedId: payer, feed: payer }, next: {} };
 const eligible = async () => [{ pool: other, family: 'raydium-clmm', creation: { adapterType: 1, adapterVersion: 0 } }];
 let split: (...args: never[]) => Promise<unknown[]> = eligible;
 mock.module(new URL('../../src/create/discovery.ts', import.meta.url).href, { namedExports: { ...Discovery, resolveEligiblePools: eligible, resolveEligiblePoolsSplit: (...args: never[]) => split(...args) } });
-const preparedArgs: { weights?: number[] }[] = [];
+const preparedArgs: { weights?: number[] }[] = [], preparedDeps: { simulation?: unknown }[] = [];
 let refuse: unknown = null;
-mock.module(new URL('../../src/create/v1-create.ts', import.meta.url).href, { namedExports: { ...V1Create, prepareV1SimpleFeed: async (_d: unknown, a: { weights?: number[] }) => { preparedArgs.push(a); if (refuse) throw refuse; return built; }, observeV1Operation: async () => undefined } });
+mock.module(new URL('../../src/create/v1-create.ts', import.meta.url).href, { namedExports: { ...V1Create, prepareV1SimpleFeed: async (d: { simulation?: unknown }, a: { weights?: number[] }) => { preparedArgs.push(a); preparedDeps.push(d); if (refuse) throw refuse; return built; }, observeV1Operation: async () => undefined } });
 const Review = await import('../../src/beta/review.js');
 mock.module(new URL('../../src/beta/review.ts', import.meta.url).href, { namedExports: { ...Review, createMimirBetaStageReceipt: () => ({}) } });
 const { prepareStep } = await import('../../src/create/facade.js');
@@ -178,6 +178,9 @@ console.log('create facade mint typed before pools: ok');
   const projected = await own({ weights: [1, 2, 3], recipe: ['native-bounded', 'default', 'current-point'] });
   assert.deepEqual([projected.args?.weights, projected.args?.recipe, preparedArgs.at(-1)?.weights, projected.warnings?.slice(0, 2)],
     [[3], ['current-point'], [3], some.warnings.slice(0, 2)]);
+  // The session route's simulation payer reaches the creation's dependencies, never the plan it returns.
+  const simulated = await own({ simulation: { payer: other, lamports: 7n } });
+  assert.deepEqual([preparedDeps.at(-1)?.simulation, 'simulation' in simulated.args], [{ payer: other, lamports: 7n }, false]);
   assert.deepEqual([await own({ weights: [3] }), await own({ recipe: ['current-point'] })].map((e) => [e.code, e.message]), [
     ['INVALID_INPUT', 'weights takes one integer from 1 to 10000 per listed pool, 3 here'],
     ['INVALID_INPUT', 'Provide one recipe for all pools or one recipe per listed pool, 3 here.']]);

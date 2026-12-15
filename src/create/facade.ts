@@ -59,7 +59,9 @@ export type FeedArgs = { payer: string; ticker: string; baseMint: string; quote:
   /** @internal Reuse discovery's SOL conversion when scoring the authenticated rows. */
   solUsdcX64?: bigint;
   /** @internal Recomputed before funding on each authenticated set. */
-  spotMeetsRequire?: boolean };
+  spotMeetsRequire?: boolean; simulation?: SimulationPayer };
+/** @internal The session route's planning: `payer` pays the first-price simulation's fee and lends `lamports` to the plan's payer. Never signed or sent. */
+export type SimulationPayer = { payer: string; lamports: bigint };
 /** @internal Session route: the purchase keeps `keptLamports` more and spends at most `maxInputLamports`. */
 export type PurchaseSession = { keptLamports: bigint; maxInputLamports: bigint };
 /** `child-price`: one group of an index's snapshot children refreshed before its first price, in its own transaction. */
@@ -183,10 +185,11 @@ type Endpoints = { rpc?: string; wsUrl?: string; api?: string };
 const endpoints = new WeakMap<object, Endpoints>();
 const rpcOf = (args: Endpoints) => endpoints.get(args)?.rpc ?? args.rpc;
 function planArgs<A extends Endpoints>(args: A, extra: Partial<A>): A {
-  const { rpc, wsUrl, api, ...rest } = args, bound = endpoints.get(args), out = { ...rest, ...extra } as A;
+  const { rpc, wsUrl, api, simulation: _, ...rest } = args as A & { simulation?: unknown }, bound = endpoints.get(args), out = { ...rest, ...extra } as A;
   endpoints.set(out, { ...bound, ...(rpc ? { rpc } : {}), ...(wsUrl ? { wsUrl } : {}), ...(api ? { api } : {}) });
   return out;
 }
+const simulationOf = (args: { simulation?: SimulationPayer }) => args.simulation ? { simulation: { payer: args.simulation.payer as Address, lamports: args.simulation.lamports } } : {};
 /** `out`, bound to the endpoints of `args`. */
 function withEndpoints<A extends object>(args: object, out: A): A {
   const bound = endpoints.get(args);
@@ -240,7 +243,7 @@ async function context(args: FeedArgs): Promise<Context> {
   const equal = pools.map(() => Math.ceil(10_000 / pools.length)), auto = given ? null : mimirV1SetWeights(pools, chosen);
   const autoWeights = auto?.some((w, i) => w !== equal[i]) ? auto : undefined, weights = given ?? autoWeights;
   const recipes = chosen.map((r) => r === 'default' ? null : r as MimirClassicRowRecipe);
-  const deps = { deployment: MIMIR_MAINNET_DEPLOYMENT, rpc, rpcUrl, rowVectors: rowVectorsOf(rpcUrl), isTransportError } as unknown as V1CreationDependencies;
+  const deps = { deployment: MIMIR_MAINNET_DEPLOYMENT, rpc, rpcUrl, rowVectors: rowVectorsOf(rpcUrl), isTransportError, ...simulationOf(args) } as unknown as V1CreationDependencies;
   const [ata] = await findMimirV1AssociatedTokenAddress(authority, MIMIR_MAINNET_COLLATERAL_MINT);
   const base = { authority, ticker: args.ticker, baseMint: args.baseMint as Address, quoteMint, pools, policy: MIMIR_MAINNET_CLASSIC_POLICY,
     identity: { asset: authority, agentUri: '' } as never, creatorCollateralTokenAccount: ata, variant: 'new' as const, ...(args.mediaMemoSha ? { mediaMemoSha: args.mediaMemoSha } : {}),
@@ -793,7 +796,7 @@ export async function runPlan<P extends RunnablePlan>(plan: P, prepare: (plan: P
 /** One index component: an existing classic feed (its ticker or feed id) and its quantity (a decimal, up to 9 places). */
 export type CompositeComponent = { feed: string; quantity: string };
 export type CompositeArgs = { payer: string; ticker: string; components: CompositeComponent[]; quote: 'USDC' | 'SOL'; displayName?: string;
-  rpc?: string; wsUrl?: string; buildSwap?: BuildSwap; mediaMemoSha?: string; session?: PurchaseSession };
+  rpc?: string; wsUrl?: string; buildSwap?: BuildSwap; mediaMemoSha?: string; session?: PurchaseSession; simulation?: SimulationPayer };
 export type CompositePlan = { kind: 'composite'; args: CompositeArgs; feed: string; feedId: string; ticker: string;
   /** `snapshot`: a classic read through its published snapshot (`mimirV1SnapshotChildren`); others embed their one row. `point`: such a
    *  classic with a current-point or DUAL row, refreshed in the index's own transaction (`mimirV1PointChild`). */
@@ -865,7 +868,7 @@ async function compositeContext(args: CompositeArgs): Promise<CompositeContext> 
     ticker: (() => { try { return decodeMimirBetaTicker(v1.definition.ticker); } catch { return args.components[i]!.feed; } })(), quantityX64: quantities[i]!,
     ...(snapshot[i] ? { snapshot: true as const, ...(mimirV1PointChild(v1) ? { point: true as const } : {}) } : {}) }));
   if (new Set(components.map((c) => c.feedId)).size !== components.length) fail('INVALID_INPUT', 'a component appears twice');
-  const deps = { deployment: MIMIR_MAINNET_DEPLOYMENT, rpc, rpcUrl, rowVectors: rowVectorsOf(rpcUrl), isTransportError } as unknown as V1CreationDependencies;
+  const deps = { deployment: MIMIR_MAINNET_DEPLOYMENT, rpc, rpcUrl, rowVectors: rowVectorsOf(rpcUrl), isTransportError, ...simulationOf(args) } as unknown as V1CreationDependencies;
   const authority = args.payer as Address;
   const [ata] = await findMimirV1AssociatedTokenAddress(authority, MIMIR_MAINNET_COLLATERAL_MINT);
   const input = { authority, ticker: args.ticker, displayName: args.displayName ?? args.ticker, quoteMint, identity: { asset: authority, agentUri: '' },

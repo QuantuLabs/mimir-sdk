@@ -43,7 +43,9 @@ type RowVectors = (rows: Parameters<typeof mimirV1RowVectors>[1], memberships: P
   opts: NonNullable<Parameters<typeof mimirV1RowVectors>[3]>) => ReturnType<typeof mimirV1RowVectors>;
 /** `rowVectors`: the refresh account vectors of rows (the caller's web3.js `mimirV1RowVectors`); `rpcUrl` keys the per-session caches. */
 export type V1CreationDependencies = Review['dependencies'] & Readonly<{ rpcUrl?: string; rowVectors?: RowVectors; onSlotMs?: (ms: number) => void;
-  isTransportError?: (error: unknown) => boolean }>;
+  isTransportError?: (error: unknown) => boolean;
+  /** Simulation only: `payer` pays each first-price simulation's fee and lends `lamports` to its authority, which may hold no SOL yet. */
+  simulation?: Readonly<{ payer: Address; lamports: bigint }> }>;
 const decodeV1Ticker = (bytes: Uint8Array) => { try { return bytes.some(Boolean) ? decodeMimirBetaTicker(bytes) : null; } catch { return null; } };
 type Spec = Review['specs'][number];
 /** Owned by one user preparation call, discarded on return; never persisted or shared between journeys. */
@@ -460,9 +462,14 @@ type Lend = { readonly mint: Address; readonly amountRaw: bigint; held?: Promise
 type Holders = Readonly<{ ata: Address; need: bigint; holders: readonly Readonly<{ address: Address; owner: Address; decimals: number }>[] }>;
 type LendRpc = { getTokenLargestAccounts(mint: Address, c: object): { send(): Promise<{ value: readonly Readonly<{ address: Address; decimals: number }>[] }> };
   getMultipleAccounts(xs: readonly Address[], c: object): { send(): Promise<{ value: readonly (Readonly<{ owner: Address; executable: boolean; data: readonly string[] }> | null)[] }> } };
-const LEND_COMPUTE_UNITS = 40_000, LEND_TRIES = 3;
-/** The no-verdict reason of a payer without SOL: its plan is re-made once the payer is funded (the session route asks its owner's wallet). */
+const LEND_COMPUTE_UNITS = 40_000, LEND_TRIES = 3, FUND_COMPUTE_UNITS = 1_000;
+/** The no-verdict reason of a payer without SOL: its plan is re-made once the payer is funded, or with `simulation` (the session route). */
 export const PAYER_WITHOUT_SOL = 'its payer has no SOL to simulate it';
+const systemTransfer = (from: Address, to: Address, lamports: bigint): MimirBetaInstruction => {
+  const data = new Uint8Array(12);
+  data[0] = 2; new DataView(data.buffer).setBigUint64(4, lamports, true);
+  return { programAddress: MIMIR_BETA_SYSTEM_PROGRAM_ID, accounts: [{ address: from, isSigner: true, isWritable: true }, { address: to, isSigner: false, isWritable: true }], data };
+};
 
 /**
  * The initialized, unfrozen accounts among the mint's largest that hold what the authority lacks, each owned by a plain wallet: an existing,
@@ -514,18 +521,21 @@ async function lending(deps: V1CreationDependencies, authority: Address, lend: L
 }
 
 /**
- * CREATE + its first refresh in one unsigned simulation (one RPC call); returns the post-state of `target`. When CREATE fails before the
- * refresh and `lend` burns COLA, the simulation runs again with that COLA lent (`lending`), from the next holder while the loan itself
- * fails. No verdict gives `unchecked` (why, in words); a pair too large or out of compute for one transaction gives `'split'`, and only
- * with COLA lent, `unchecked`.
+ * CREATE + its first refresh in one unsigned simulation (one RPC call); returns the post-state of `target`. With `deps.simulation`, its
+ * payer pays the fee and first sends the lamports to the authority. When CREATE fails before the refresh and `lend` burns COLA, the
+ * simulation runs again with that COLA lent (`lending`), from the next holder while the loan itself fails. No verdict gives `unchecked`
+ * (why, in words); a pair too large or out of compute for one transaction gives `'split'`, and only with SOL or COLA lent, `unchecked`.
  */
 async function simulateFirstPrice(deps: V1CreationDependencies, ticker: string, authority: Address, core: readonly MimirBetaInstruction[],
   refresh: MimirBetaInstruction, rowCount: number, target: Address, lend?: Lend): Promise<Uint8Array | 'split' | Readonly<{ unchecked: string }>> {
+  const lender = deps.simulation && deps.simulation.payer !== authority ? deps.simulation : undefined;
+  const funding = lender ? [systemTransfer(lender.payer, authority, lender.lamports)] : [];
+  const compile = (feePayer: Address, instructions: readonly MimirBetaInstruction[]) => compileMimirBetaTransactionV1({ feePayer, recentBlockhash: NO_IDENTITY, lastValidBlockHeight: 0n, instructions })
+    .catch((error: unknown) => { if (error instanceof MimirBetaError && error.code === 'TRANSACTION_TOO_LARGE') return null; throw error; });
   const run = async (pre: readonly MimirBetaInstruction[]) => {
-    const units = CREATE_COMPUTE_UNIT_LIMIT + mimirV1RefreshComputeUnitLimit(rowCount) + (pre.length ? LEND_COMPUTE_UNITS : 0);
-    const instructions = [mimirComputeUnitLimitInstruction(Math.min(1_400_000, units)), ...pre, ...core, refresh];
-    const tx = await compileMimirBetaTransactionV1({ feePayer: authority, recentBlockhash: NO_IDENTITY, lastValidBlockHeight: 0n, instructions })
-      .catch((error: unknown) => { if (error instanceof MimirBetaError && error.code === 'TRANSACTION_TOO_LARGE') return null; throw error; });
+    const units = CREATE_COMPUTE_UNIT_LIMIT + mimirV1RefreshComputeUnitLimit(rowCount) + (pre.length ? LEND_COMPUTE_UNITS : 0) + (lender ? FUND_COMPUTE_UNITS : 0);
+    const cu = mimirComputeUnitLimitInstruction(Math.min(1_400_000, units)), tx = await compile(lender?.payer ?? authority, [cu, ...funding, ...pre, ...core, refresh]);
+    if (!tx && lender && !pre.length && await compile(authority, [cu, ...core, refresh])) return { unchecked: `with its fee paid by ${lender.payer}, its simulation is too large` };
     if (!tx) return 'split' as const;
     const { value } = await (deps.rpc as unknown as SimulationRpc).simulateTransaction(btoa(String.fromCharCode(...tx.serializedTransaction)), { commitment: 'confirmed',
       encoding: 'base64', sigVerify: false, replaceRecentBlockhash: true, accounts: { encoding: 'base64', addresses: [target] } }).send();
@@ -536,7 +546,8 @@ async function simulateFirstPrice(deps: V1CreationDependencies, ticker: string, 
       if (/BlockhashNotFound|AccountInUse/.test(json(value.err))) throw new MimirError('PLAN_STALE', `${ticker}: its first price could not be simulated now (${json(value.err)}). Nothing was sent.`, 'now', { cause: value.err });
       return { unchecked: /AccountNotFound|InsufficientFundsForFee/.test(json(value.err)) ? PAYER_WITHOUT_SOL : `its simulation fails (${json(value.err)})` };
     }
-    if (value.err && failed![0] < pre.length) return { unchecked: `its COLA loan fails in simulation (${json(failed![1])})`, loan: true };
+    if (value.err && failed![0] < funding.length) return { unchecked: `${lender!.payer} cannot lend ${lender!.lamports} lamports to its simulation (${json(failed![1])})` };
+    if (value.err && failed![0] < funding.length + pre.length) return { unchecked: `its COLA loan fails in simulation (${json(failed![1])})`, loan: true };
     if (value.err && failed![0] !== tx.instructions.length - 1) return { unchecked: `${pre.length ? 'with COLA lent, ' : ''}its CREATE fails in simulation (${json(failed![1])})`, create: true };
     if (value.err) {
       const why = mimirBetaSimulationFailure(value.err, value.logs, programOf(deps), tx.instructions);
@@ -547,7 +558,7 @@ async function simulateFirstPrice(deps: V1CreationDependencies, ticker: string, 
   };
   const out = await run([]);
   if (out instanceof Uint8Array || out === 'split' || !('create' in out) || !lend?.amountRaw || !core.length) return out instanceof Uint8Array || out === 'split' ? out : { unchecked: out.unchecked };
-  const loans = await lending(deps, authority, lend, [...core, refresh]);
+  const loans = await lending(deps, authority, lend, [...funding, ...core, refresh]);
   if (typeof loans === 'string') return { unchecked: `${out.unchecked}; ${loans}` };
   let why = '';
   for (const pre of loans) {

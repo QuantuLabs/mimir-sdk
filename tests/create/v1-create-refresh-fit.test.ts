@@ -19,7 +19,8 @@ import { firstPriceFeed, freshFirstPrice, slotSamples } from './first-price-sim.
 const { medianX64, readPoolPrices, USDC_QUOTE_MINT } = Helpers;
 
 const seen = { widths: [] as number[][], solRows: 1, fail: null as Error | null,
-  malformed: null as string | null, buildFail: false, compiles: 0, noPrices: false, tooLarge: null as readonly object[] | ((ix: { programAddress: string; data: Uint8Array }) => boolean) | null };
+  malformed: null as string | null, buildFail: false, compiles: 0, noPrices: false, tooLarge: null as readonly object[] | ((ix: { programAddress: string; data: Uint8Array }) => boolean) | null,
+  payers: [] as string[] };
 const at = (path: string) => new URL(path, import.meta.url).href;
 mock.module(at('../../src/create/helpers.ts'), { namedExports: { ...Helpers,
   readPoolPrices: (...args: Parameters<typeof Helpers.readPoolPrices>) => seen.noPrices ? Promise.resolve(new Map()) : Helpers.readPoolPrices(...args) } });
@@ -34,7 +35,7 @@ mock.module(at('../../src/v1/build.ts'), { namedExports: { ...Build, buildMimirV
   return Build.buildMimirV1FusedClassicRefreshInstruction(...args);
 } } });
 mock.module(at('../../src/beta/transactionV1.ts'), { namedExports: { ...TxV1, compileMimirBetaTransactionV1: (...args: Parameters<typeof TxV1.compileMimirBetaTransactionV1>) => {
-  seen.compiles++;
+  seen.compiles++; seen.payers.push(args[0].feePayer);
   const tooLarge = seen.tooLarge;
   if (tooLarge && args[0].instructions.some((ix) => typeof tooLarge === 'function' ? tooLarge(ix as never) : tooLarge.includes(ix))) return Promise.reject(new MimirBetaError('TRANSACTION_TOO_LARGE', 'too large'));
   return TxV1.compileMimirBetaTransactionV1(...args);
@@ -422,6 +423,25 @@ it('the simulation borrows COLA only from a holder outside its transaction, owne
   seen.tooLarge = (ix) => ix.programAddress === Build.MIMIR_V1_ATA_PROGRAM_ID;
   const apart = await verdict().finally(() => { seen.tooLarge = null; });
   expect(apart).toEqual(['FIT: its CREATE fails in simulation ({"Custom":1}); with COLA lent, its simulation is too large', true, ['none']]);
+  expect(rpc.sendTransaction).not.toHaveBeenCalled();
+});
+
+it('an authority without SOL is simulated with the simulation payer paying its fee and lending it the deposit, simulation only; a loan that fails or does not fit is named, never split', async () => {
+  const { rpc, args } = await shape(['orca-whirlpool', 'raydium-clmm'], 2);
+  const owner = addr(85), lamports = 123_456_789n, transfer = Buffer.alloc(12);
+  transfer.writeUInt32LE(2, 0); transfer.writeBigUInt64LE(lamports, 4);
+  const d = await draftV1Classic({ deployment, rpc, ...reach, simulation: { payer: owner, lamports } } as never, args), r = rpc as unknown as { simulateTransaction: unknown };
+  let answer: object = { err: null, logs: [], accounts: [{ data: [Buffer.from(firstPrice(d.v1.feed)).toString('base64'), 'base64'] }] };
+  const lent: boolean[] = [];
+  r.simulateTransaction = (wire: string) => ({ send: async () => { lent.push(Buffer.from(wire, 'base64').includes(transfer)); return { context: { slot: 9n }, value: answer }; } });
+  seen.payers.length = 0;
+  const g = await d.gate();
+  expect([g.unchecked, !!g.instruction, lent, seen.payers]).toEqual([undefined, true, [true], [owner]]);
+  answer = { err: { InstructionError: [0, { Custom: 1 }] }, logs: [] };
+  expect((await d.gate()).unchecked).toBe(`FIT: ${owner} cannot lend 123456789 lamports to its simulation ({"Custom":1})`);
+  seen.tooLarge = (ix) => ix.programAddress === SYSTEM && ix.data[0] === 2;
+  const apart = await d.gate().finally(() => { seen.tooLarge = null; });
+  expect([apart.unchecked, !!apart.instruction]).toEqual([`FIT: with its fee paid by ${owner}, its simulation is too large`, true]);
   expect(rpc.sendTransaction).not.toHaveBeenCalled();
 });
 
