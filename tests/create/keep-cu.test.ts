@@ -34,3 +34,14 @@ const at64 = await compileMimirBetaTransactionV1({ feePayer: payer, recentBlockh
 assert.equal(budgetIxs(at64.serializedMessage).length, 0, 'at 64 accounts the limit stays in the config only');
 assert.equal(at64.config.computeUnitLimit, 375_000);
 console.log('keep-cu cap ok');
+
+// A kept limit that would take the transaction over 4,096 bytes or 64 instructions stays in the config only.
+const sized = (n: number, keep: boolean) => compileMimirBetaTransactionV1({ feePayer: payer, recentBlockhash: 'EkSnNWid2cvwEVnVx9aBqawnmiCNiDgp3gUdkDPTKN1N', lastValidBlockHeight: 9n,
+  instructions: [buildMimirBetaComputeUnitLimitInstruction(375_000), { ...body, data: new Uint8Array(n) }] as never, keepComputeUnitLimitInstruction: keep });
+const fill = 3_000 + 4_080 - (await sized(3_000, false)).serializedTransaction.length, near = await sized(fill, true);
+assert.deepEqual([(await sized(fill, false)).serializedTransaction.length, near.serializedTransaction.length, budgetIxs(near.serializedMessage).length, near.config.computeUnitLimit],
+  [4_080, 4_080, 0, 375_000]);
+const busy = await compileMimirBetaTransactionV1({ feePayer: payer, recentBlockhash: 'EkSnNWid2cvwEVnVx9aBqawnmiCNiDgp3gUdkDPTKN1N', lastValidBlockHeight: 9n,
+  instructions: [buildMimirBetaComputeUnitLimitInstruction(375_000), ...Array.from({ length: 64 }, () => body)] as never, keepComputeUnitLimitInstruction: true });
+assert.deepEqual([budgetIxs(busy.serializedMessage).length, busy.config.computeUnitLimit], [0, 375_000]);
+console.log('keep-cu bytes ok');

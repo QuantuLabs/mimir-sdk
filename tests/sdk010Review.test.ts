@@ -140,6 +140,16 @@ const fee = (r: { debitSol: string; networkFeeSol: string }) => Math.round((Numb
   const wide = [{ ...alongside[0]!, accounts: [...alongside[0]!.accounts, { address: bs58.encode(new Uint8Array(32).fill(8)) as never, isSigner: false, isWritable: false }] }];
   await assert.rejects(refreshInstructions([A, INDEX], { payer: f.request.payer, rpc: "http://rpc", alongside: wide }),
     (e: { code?: string; retry?: string; size?: { keys: number; maxKeys: number } }) => e.code === "TRANSACTION_TOO_LARGE" && e.retry === "never" && e.size?.keys === 65 && e.size.maxKeys === 64);
+  // The caller's own compute-unit limit is merged once, never counted beside the planner's; a refresh without children is measured too.
+  const { withFreshPrice } = await import("../src/easy/index.js");
+  const { buildMimirBetaComputeUnitLimitInstruction: limit } = await import("../src/beta/liveAbi.js");
+  const user = { ...alongside[0]!, accounts: [] };
+  const merged = await withFreshPrice({ feeds: [INDEX], instructions: [limit(200_000), user], payer: f.request.payer, rpc: "http://rpc" });
+  assert.deepEqual([merged.computeUnitLimit, names(merged.instructions.slice(1, -1)), merged.instructions.filter((x) => x.programAddress === "ComputeBudget111111111111111111111111111111").length],
+    [500_000, ["89:A", "89:B", "87:INDEX"], 1]);
+  const many = { ...user, accounts: [...wide[0]!.accounts, ...[1, 2, 3, 4].map((t) => ({ address: bs58.encode(new Uint8Array(32).fill(t)) as never, isSigner: false, isWritable: false }))] };
+  await assert.rejects(withFreshPrice({ feeds: [A], instructions: [many], payer: f.request.payer, rpc: "http://rpc" }),
+    (e: { code?: string; size?: { keys: number; maxKeys: number } }) => e.code === "TRANSACTION_TOO_LARGE" && e.size!.keys > 64 && e.size!.maxKeys === 64);
 }
 
 // M-2: the skipSend step carries the « reduced security » label and the listed pools it does not use.

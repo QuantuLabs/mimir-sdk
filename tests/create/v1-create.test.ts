@@ -721,10 +721,11 @@ it('an index over multi-row classics: draft and journey CREATE equal planMimirV1
   expect(reviewed[0]!.firstPrice).toBe(undefined);
 });
 
-it('a multi-row index: compositeFit counts the refresh keys with each snapshot child, always split', async () => {
+it('a multi-row index: compositeFit counts the refresh keys with each snapshot child, its payer first as the real tag 87, always split', async () => {
   const { feeds, rpc, input, store } = await multiRow();
   const d = await draftV1Composite(deps(rpc), input as never);
   const refresh = (await d.gate()).refresh;
+  expect(refresh.accounts[0]).toEqual({ address: payer, isSigner: true, isWritable: true });
   expect(vectorOpts.at(-1)?.dlmmOptionalNeighbours).toBe(undefined);
   expect(refresh.accounts.slice(-feeds.length).map((m) => m.address).sort()).toEqual([...feeds].sort());
   const fit = await compositeFit(deps(rpc), input as never);

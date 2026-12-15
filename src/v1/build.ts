@@ -496,7 +496,7 @@ export function planMimirV1ChildFirstRefresh(childIxs: readonly (readonly MimirB
   if (size(all, true).fits) return [all];
   const tail = [...childIxs.filter((_, i) => point[i]).flat(), ...indexIxs], points = childIxs.flatMap((ixs, i) => point[i] ? [ixs[0]?.accounts[0]?.address] : []);
   const last = size(tail, true);
-  if (!last.fits) tooLarge(points.length ? `the current-point children ${points.join(", ")} refresh in the index transaction` : "the index refresh with the instructions sent beside it", last, points);
+  if (!last.fits) tooLarge(points.length ? `the current-point children ${points.join(", ")} refresh in the index transaction` : `the ${childIxs.length ? "index " : ""}refresh with the instructions sent beside it`, last, points);
   const txs: MimirBetaInstruction[][] = [];
   let group: MimirBetaInstruction[] = [];
   for (const ixs of childIxs.filter((_, i) => !point[i])) {

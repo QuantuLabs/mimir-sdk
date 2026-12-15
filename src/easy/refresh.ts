@@ -73,7 +73,7 @@ export async function refreshInstructions(feeds: string | readonly string[], opt
   const loose = kids.filter((k) => !listed.has(k.address));
   const plan = () => planMimirV1ChildFirstRefresh(loose.map((k) => [ix.get(k.address)!]), order.map((f) => ix.get(f)!), opts.payer as Address, 64, opts.alongside,
     loose.map((k) => mimirV1PointChild(decodeV1ClassicFeed(k.data))));
-  const groups = !kids.length ? [prepared.map((p) => p.instruction)] : (() => {
+  const groups = (() => {
     try { return plan(); } catch (e) { throw (e as { code?: unknown }).code === "TRANSACTION_TOO_LARGE" ? MimirError.from(e) : e; }
   })();
   const units = new Map(prepared.map((p) => [p.instruction, p.computeUnitLimit]));
@@ -124,7 +124,8 @@ export async function withFreshPrice(args: FreshPriceArgs<MimirBetaInstruction |
     programAddress: ix.programId.toBase58() as Address, data: Uint8Array.from(ix.data),
     accounts: ix.keys.map((k) => ({ address: k.pubkey.toBase58() as Address, isSigner: k.isSigner, isWritable: k.isWritable })),
   } : ix));
-  const refresh = await refreshInstructions(args.feeds, { ...args, alongside: [buildMimirBetaComputeUnitLimitInstruction(MAX_COMPUTE_UNITS), ...own] });
+  const refresh = await refreshInstructions(args.feeds, { ...args, alongside: [buildMimirBetaComputeUnitLimitInstruction(MAX_COMPUTE_UNITS),
+    ...own.filter((ix) => ix.programAddress !== MIMIR_BETA_COMPUTE_BUDGET_PROGRAM_ID || ix.data[0] !== 2)] });
   let out = mergeFreshPrice(refresh, own);
   if (args.simulate && !refresh.pre) {
     const read = { rpc: args.rpc ?? DEFAULT_RPC, program: args.program ?? MIMIR_PROGRAM_IDS.mainnet };

@@ -504,19 +504,20 @@ export async function compileMimirBetaTransactionV1(args: Readonly<{
   instructions: readonly MimirBetaInstruction[];
   /** TxV1 message-config priority fee; raised to at least 10,000 µlamports per CU. */
   priorityFeeLamports?: bigint;
-  /** Also keep the SetComputeUnitLimit instruction in the message when the account cap allows, for runtimes that cap each instruction and ignore the config limit. */
+  /** Also keep the SetComputeUnitLimit instruction in the message when the account, instruction and byte caps allow, for runtimes that cap each instruction and ignore the config limit. */
   keepComputeUnitLimitInstruction?: boolean;
 }>): Promise<MimirBetaUnsignedTransaction> {
   if (!Array.isArray(args.instructions) || args.instructions.length === 0) {
     betaError("INVALID_ARGUMENT", "unsigned step has no instructions");
   }
+  const input = args;
   const budget = normalizeMimirBetaComputeBudgetV1(args.instructions);
   const limits = { computeUnitLimit: budget.computeUnitLimit ?? MIMIR_BETA_TRANSACTION_V1_CONFIG.computeUnitLimit,
     loadedAccountsDataSizeLimit: budget.loadedAccountsDataSizeLimit ?? MIMIR_BETA_TRANSACTION_V1_CONFIG.loadedAccountsDataSizeLimit,
     ...(budget.heapSize !== undefined ? { heapSize: budget.heapSize } : {}) };
   const keys = new Set<string>([args.feePayer, ...budget.instructions.flatMap((ix) => [ix.programAddress, ...ix.accounts.map((a) => a.address)])]);
   const kept = args.keepComputeUnitLimitInstruction && budget.computeUnitLimit !== undefined && keys.size < MIMIR_BETA_TRANSACTION_V1_MAX_ACCOUNTS
-    ? [{ programAddress: COMPUTE_BUDGET_PROGRAM as Address, accounts: [], data: setLimitData(budget.computeUnitLimit) }] : [];
+    && budget.instructions.length < MIMIR_BETA_TRANSACTION_V1_MAX_INSTRUCTIONS ? [{ programAddress: COMPUTE_BUDGET_PROGRAM as Address, accounts: [], data: setLimitData(budget.computeUnitLimit) }] : [];
   args = { ...args, instructions: [...kept, ...budget.instructions],
     ...(budget.priorityFeeLamports !== undefined && (args.priorityFeeLamports === undefined || budget.priorityFeeLamports > args.priorityFeeLamports)
       ? { priorityFeeLamports: budget.priorityFeeLamports } : {}) };
@@ -560,6 +561,7 @@ export async function compileMimirBetaTransactionV1(args: Readonly<{
   const compiled = getCompiledTransactionMessageDecoder().decode(serializedMessage);
   if (compiled.version !== 1) betaError("PROGRAM_ABI_MISMATCH", "compiled message is not Transaction v1");
   const requiredSigners = compiled.staticAccounts.slice(0, compiled.header.numSignerAccounts);
+  if (kept.length && serializedTransaction.length > MIMIR_BETA_TRANSACTION_V1_MAX_BYTES) return compileMimirBetaTransactionV1({ ...input, keepComputeUnitLimitInstruction: false });
   assertCaps(compiled.numStaticAccounts, compiled.numInstructions, requiredSigners.length, serializedTransaction.length);
   if (serializedTransaction.length !== serializedMessage.length + requiredSigners.length * 64 ||
     !bytesEqual(serializedTransaction.subarray(0, serializedMessage.length), serializedMessage) ||

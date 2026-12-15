@@ -771,8 +771,8 @@ async function compositeFirstPriceGate(deps: V1CreationDependencies, args: Prepa
   if (a.children.length) {
     // The first price of such an index follows its children: its refresh is measured here (keys and bytes), never sent.
     const refresh = { programAddress: programOf(deps), data: encodeMimirFusedRefreshData(request(rows.length + a.children.length)),
-      accounts: [a.composite, a.registry, a.adminConfig, a.admin.feeTreasury, MIMIR_BETA_SYSTEM_PROGRAM_ID, ...vectors.flat(), ...a.children.map((c) => c.feed),
-        ...([...rows, ...converterRows].some((r) => r.descriptor.requiresIxSysvar === 1) ? [MIMIR_INSTRUCTIONS_SYSVAR_ID] : [])].map((address) => ({ address, isSigner: false, isWritable: false })) };
+      accounts: [{ address: args.authority, isSigner: true, isWritable: true }, ...[a.composite, a.registry, a.adminConfig, a.admin.feeTreasury, MIMIR_BETA_SYSTEM_PROGRAM_ID, ...vectors.flat(), ...a.children.map((c) => c.feed),
+        ...([...rows, ...converterRows].some((r) => r.descriptor.requiresIxSysvar === 1) ? [MIMIR_INSTRUCTIONS_SYSVAR_ID] : [])].map((address) => ({ address, isSigner: false, isWritable: false }))] };
     const points = await Promise.all(a.children.filter((c) => mimirV1PointChild(c.decoded)).map(async (c) =>
       ({ feed: c.feed, who: decodeV1Ticker(c.decoded.definition.ticker) ?? c.feed, ix: c.refresh ?? await childRefresh(deps, c.decoded, a.registry, a.classicRefreshFeeLamports, args.authority) })));
     const size = points.length ? measureMimirV1Transaction(args.authority, [mimirComputeUnitLimitInstruction(1_400_000), ...points.map((p) => p.ix), refresh]) : null;
