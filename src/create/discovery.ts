@@ -6,7 +6,8 @@ import { isMimirBetaCohortNotConverged } from '../chunkedAccounts.js';
 import { MimirBetaError } from '../beta/errors.js';
 import { MimirError } from '../easy/error.js';
 import { MIMIR_MAINNET_EVIDENCE_TTL_SLOTS, MIMIR_MAINNET_MAX_SCAN_RESULTS_PER_FAMILY } from './policy.js';
-import { excludedPoolStatus, RPC_READ_FAILED, venueLabel, type PoolStatus } from './helpers.js';
+import { venueLabel } from './helpers.js';
+import { excludedPoolStatus, RPC_READ_FAILED, type PoolStatus } from './pools.js';
 
 type Rpc = { getMultipleAccounts(xs: readonly Address[], c: object): { send(): Promise<{ context: { slot: bigint }; value: readonly unknown[] }> };
   getAccountInfo(x: Address, c: object): { send(): Promise<{ context: { slot: bigint }; value: unknown }> } };

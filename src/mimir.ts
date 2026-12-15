@@ -289,7 +289,7 @@ export class Mimir {
       const { poolCandidates } = await import("./create/candidates.js");
       const { resolveEligiblePoolsSplit } = await import("./create/discovery.js");
       const { recommend } = await import("./create/recommend.js");
-      const { candidatePools, plannedPools, SOL_QUOTE_MINT, USDC_QUOTE_MINT } = await import("./create/helpers.js");
+      const [{ candidatePools, plannedPools }, { SOL_QUOTE_MINT, USDC_QUOTE_MINT }] = await Promise.all([import("./create/pools.js"), import("./create/helpers.js")]);
       const kit = f.facadeRpc(rpc), hint = `Mimir prices pools on Orca, Raydium (CLMM, CPMM, AMM v4), Meteora (DLMM, DAMM v2) and PumpSwap; none can price this token${args.quote === "USDC" ? " in USDC: try quote: 'SOL'" : ""}.`;
       const found = await Promise.all(quotes.map(async (q) => {
         const c = candidatePools(await poolCandidates(args.mint, q, this.mode === "rpc" ? { rpc } : { api: this.#api })), statuses: Facade.PoolStatus[] = [];

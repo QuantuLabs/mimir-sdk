@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import bs58 from 'bs58';
 import { fakeRpc, mockApi, b64, WIF_MINT, USDC_MINT } from './fixtures.js';
 import { poolCandidates, clearCandidateCache, scanQueries } from '../../src/create/candidates.js';
-import { candidatePools } from '../../src/create/helpers.js';
+import { candidatePools } from '../../src/create/pools.js';
 
 const key = (i: number, tag: number) => bs58.encode(Uint8Array.from({ length: 32 }, (_, j) => (j === 0 ? tag : j === 1 ? i : 7)));
 const queries = scanQueries(WIF_MINT, USDC_MINT);
