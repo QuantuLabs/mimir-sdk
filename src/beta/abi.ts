@@ -830,15 +830,17 @@ export function lifecycleDomain(adapterType: MimirBetaAdapterType): 0 | 1 | 2 | 
 }
 
 /**
- * The V1 program's Token-2022 venue rule: a set holding a Token-2022 PumpSwap or Meteora DLMM pool admits only Token-2022 DLMM pools,
- * and PumpSwap ones when PumpSwap is in it. Null when `pools` meet it; else the first pool to remove and the rule in words.
+ * The V1 program's Token-2022 rule: when the feed's base or quote mint is Token-2022, every pool is a Raydium CLMM, Meteora DLMM or PumpSwap
+ * pool, and PumpSwap reads that mint only as the base. Null when `pools` meet it; else the first pool to remove and the rule in words.
  */
-export function mimirV1Token2022MixRefusal(pools: readonly Pick<MimirBetaEligiblePool, "pool" | "creation">[]): Readonly<{ pool: Address; reason: string }> | null {
-  const t22 = (pool: Pick<MimirBetaEligiblePool, "creation">, adapterType: number) => pool.creation.adapterType === adapterType && pool.creation.adapterVersion === 1;
-  const pump = pools.some((pool) => t22(pool, 6));
-  if (!pump && !pools.some((pool) => t22(pool, 3))) return null;
-  const off = pools.find((pool) => !t22(pool, 3) && !(pump && t22(pool, 6)));
-  return off ? { pool: off.pool, reason: `Token-2022 ${pump ? "PumpSwap" : "Meteora DLMM"} pools mix only with ${pump ? "Meteora DLMM" : "PumpSwap"} pools` } : null;
+export function mimirV1Token2022MixRefusal(pools: readonly Pick<MimirBetaEligiblePool, "pool" | "baseMint" | "creation">[]): Readonly<{ pool: Address; reason: string }> | null {
+  const t22 = pools.find((pool) => pool.creation?.tokenProgramId === MIMIR_BETA_TOKEN_2022_PROGRAM_ID);
+  if (!t22) return null;
+  const quoteSide = (t22.creation.token2022Mint ?? t22.baseMint) !== t22.baseMint;
+  const off = pools.find(({ creation: c }) => c && ((c.adapterType !== 1 && c.adapterType !== 3 && c.adapterType !== 6) || (quoteSide && c.adapterType === 6)));
+  return !off ? null : { pool: off.pool, reason: off.creation.adapterType === 6
+    ? "PumpSwap reads a Token-2022 token only as the base; Raydium CLMM and Meteora DLMM pools can price it as the quote"
+    : "Mimir reads Token-2022 tokens only from Raydium CLMM, Meteora DLMM and PumpSwap pools" };
 }
 
 export async function buildMimirBetaClassicSourceArtifacts(args: {
@@ -854,6 +856,8 @@ export async function buildMimirBetaClassicSourceArtifacts(args: {
   /** Applies to AMMv4/PumpSwap sources, and to DLMM rows flagged in `dlmmPointRows`; other families keep sampled-interval. */
   readonly temporalMode?: MimirTemporalMode;
   readonly dlmmPointRows?: readonly boolean[];
+  /** Per pool `max_source_weight_bps`, 1 to 10,000 (the program normalizes them); default an equal share. */
+  readonly weights?: readonly number[];
 }): Promise<Readonly<{
   sourceSetRoot: Uint8Array;
   staticAccountsRoot: Uint8Array;
@@ -862,38 +866,22 @@ export async function buildMimirBetaClassicSourceArtifacts(args: {
   lifecycleGroupCount: number;
 }>> {
   if (args.pools.length < 1 || args.pools.length > 5) betaError("POOL_COUNT_OUT_OF_RANGE", "classic pools must total 1..5");
-  const mix = mimirV1Token2022MixRefusal(args.pools);
+  if (args.weights && (args.weights.length !== args.pools.length || args.weights.some((w) => !Number.isInteger(w) || w < 1 || w > 10_000))) {
+    betaError("INVALID_ARGUMENT", "weights take one integer from 1 to 10000 per pool");
+  }
+  const mix = mimirV1Token2022MixRefusal(args.pools.map((pool) => ({ ...pool, baseMint: args.baseMint })));
   if (mix) betaError("INVALID_ARGUMENT", `remove pool ${mix.pool}: ${mix.reason}`, mix.pool);
   const facts = new Map(args.physicalAccounts.map((account) => [account.address, account]));
-  const pumpV1Mixed = args.pools.some((pool) => pool.creation.adapterType === 6 && pool.creation.adapterVersion === 1) &&
-    args.pools.some((pool) => pool.creation.adapterType !== 6);
-  const pumpV1 = args.pools.some((pool) => pool.creation.adapterType === 6 && pool.creation.adapterVersion === 1);
-  const dlmmV1 = args.pools.some((pool) => pool.creation.adapterType === 3 && pool.creation.adapterVersion === 1);
-  const validPumpV1Set = pumpV1Mixed
-    ? dlmmV1 && !args.pools.some((pool) =>
-      (pool.creation.adapterType !== 3 && pool.creation.adapterType !== 6) || pool.creation.adapterVersion !== 1 ||
-      pool.creation.tokenProgramId !== MIMIR_BETA_TOKEN_2022_PROGRAM_ID || pool.creation.token2022Mint !== args.baseMint ||
-      (pool.creation.adapterType === 3 && (pool.creation.staticAccounts.at(-1)?.role !== "token2022-mint" ||
-        pool.creation.staticAccounts.at(-1)?.address !== args.baseMint)) ||
-      (pool.creation.adapterType === 6 && (pool.creation.staticAccounts[0]?.role !== "base-mint" ||
-        pool.creation.staticAccounts[0]?.address !== args.baseMint)))
-    : !args.pools.some((pool) => pool.creation.adapterType !== 6 || pool.creation.adapterVersion !== 1 ||
-      pool.creation.tokenProgramId !== MIMIR_BETA_TOKEN_2022_PROGRAM_ID || pool.creation.token2022Mint !== args.baseMint);
-  if (pumpV1 && (!validPumpV1Set || facts.get(args.baseMint)?.owner !== MIMIR_BETA_TOKEN_2022_PROGRAM_ID ||
-      facts.get(args.quoteMint)?.owner !== MIMIR_BETA_SPL_TOKEN_PROGRAM_ID)) {
-    betaError("INVALID_ARGUMENT", "PumpSwap Token-2022 requires bound V1 sources; mixed feeds permit only independently bound DLMM V1 with classic quote");
-  }
-  if (dlmmV1 && !pumpV1Mixed && (args.pools.some((pool) =>
-      pool.creation.adapterType !== 3 || pool.creation.adapterVersion !== 1 ||
-      pool.creation.tokenProgramId !== MIMIR_BETA_TOKEN_2022_PROGRAM_ID ||
-      pool.creation.token2022Mint !== args.pools[0]!.creation.token2022Mint ||
-      pool.creation.staticAccounts.at(-1)?.role !== "token2022-mint" ||
-      pool.creation.staticAccounts.at(-1)?.address !== pool.creation.token2022Mint) ||
-      args.pools[0]!.creation.token2022Mint === null ||
-      ![args.baseMint, args.quoteMint].includes(args.pools[0]!.creation.token2022Mint) ||
-      facts.get(args.pools[0]!.creation.token2022Mint)?.owner !== MIMIR_BETA_TOKEN_2022_PROGRAM_ID ||
-      facts.get(args.pools[0]!.creation.token2022Mint === args.baseMint ? args.quoteMint : args.baseMint)?.owner !== MIMIR_BETA_SPL_TOKEN_PROGRAM_ID)) {
-    betaError("INVALID_ARGUMENT", "DLMM V1 Token-2022 requires an independently bound DLMM V1 source set");
+  const t22 = args.pools.find((pool) => pool.creation.tokenProgramId === MIMIR_BETA_TOKEN_2022_PROGRAM_ID);
+  if (t22) {
+    const mint = t22.creation.token2022Mint ?? args.baseMint, classic = mint === args.baseMint ? args.quoteMint : args.baseMint;
+    const unbound = args.pools.find(({ creation: c }) => c.tokenProgramId !== MIMIR_BETA_TOKEN_2022_PROGRAM_ID || (c.token2022Mint ?? args.baseMint) !== mint ||
+      (c.adapterVersion === 1 && (c.adapterType === 6 ? c.staticAccounts[0] : c.staticAccounts.at(-1))?.address !== mint));
+    if (unbound) betaError("INVALID_ARGUMENT", `pool ${unbound.pool} does not bind the feed's Token-2022 mint ${mint}`, unbound.pool);
+    if (args.pools.some(({ creation: c }) => c.adapterVersion === 1 && (c.adapterType === 3 || c.adapterType === 6)) &&
+        (facts.get(mint)?.owner !== MIMIR_BETA_TOKEN_2022_PROGRAM_ID || facts.get(classic)?.owner !== MIMIR_BETA_SPL_TOKEN_PROGRAM_ID)) {
+      betaError("INVALID_ARGUMENT", "a Token-2022 feed pairs its Token-2022 mint with a classic SPL Token mint", mint);
+    }
   }
   const semanticLeaves = await Promise.all(Array.from({ length: 8 }, (_, index) => emptyLeaf(1, args.feedId, index)));
   const staticLeaves = await Promise.all(Array.from({ length: 8 }, (_, index) => emptyStaticLeaf(args.feedId, index)));
@@ -912,7 +900,7 @@ export async function buildMimirBetaClassicSourceArtifacts(args: {
       venueGroup, operatorGroup: pool.creation.operatorGroup, liquidityOwnerGroup: pool.creation.liquidityOwnerGroup,
       routeCorrelationGroup: venueGroup, quoteAssetGroup: pool.creation.quoteAssetGroup,
       bridgeOrWrapperGroup: pool.creation.bridgeOrWrapperGroup, oracleSourceClass: pool.creation.oracleSourceClass,
-      upgradeAuthorityGroup: pool.creation.upgradeAuthorityGroup, maxSourceWeightBps: Math.ceil(10_000 / args.pools.length),
+      upgradeAuthorityGroup: pool.creation.upgradeAuthorityGroup, maxSourceWeightBps: args.weights?.[index] ?? Math.ceil(10_000 / args.pools.length),
       minLiquidityNative: pool.minLiquidityNative, minDepthTo50BpsNative: pool.minDepthTo50BpsNative,
       programId: pool.programId, poolOrMarket: pool.pool, baseVault: pool.baseVault, quoteVault: pool.quoteVault,
       tokenProgram: pool.creation.tokenProgramId, vaultAuthority: pool.creation.vaultAuthority,

@@ -2005,16 +2005,21 @@ const independentPumpSwapHash = createHash("sha256")
   .update(pumpSwapToken2022Fixture.pool.toBuffer())
   .digest();
 assert.deepEqual(pumpSwapHash, independentPumpSwapHash);
-assert.throws(
-  () => buildMintOracleSourceConfigArgs({
-    feedId: pumpSwapFeedId,
-    baseMint: pumpSwapToken2022Fixture.baseMint,
-    quoteMint: pumpSwapToken2022Fixture.quoteMint,
-    pools: [verifiedPumpSwapToken2022, verifiedPumpSwapSpl],
-    cluster: "localnet",
-  }),
-  /PumpSwapRequiresSingleSelectedSource/,
-);
+for (const [other, rule] of [
+  [{ ...verifiedPumpSwapSpl, sourceIndex: 1, token2022Mint: pumpSwapToken2022Fixture.quoteMint.toBase58() }, /PumpSwapV1RequiresToken2022Base/],
+  [{ ...verifiedPumpSwapSpl, sourceIndex: 1, family: "raydium-cpmm" }, /Token2022VenueUnsupported/],
+] as const) {
+  assert.throws(
+    () => buildMintOracleSourceConfigArgs({
+      feedId: pumpSwapFeedId,
+      baseMint: pumpSwapToken2022Fixture.baseMint,
+      quoteMint: pumpSwapToken2022Fixture.quoteMint,
+      pools: [verifiedPumpSwapToken2022, other as never],
+      cluster: "localnet",
+    }),
+    rule,
+  );
+}
 assert.equal(meteoraDlmmPriceFromIdX64(0, 10), Q64);
 assert.equal(meteoraDlmmPriceFromIdX64(1, 10), 18_465_190_817_783_261_167n);
 assert.equal(meteoraDlmmPriceFromIdX64(-1, 10), 18_428_315_757_951_600_016n);

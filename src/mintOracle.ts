@@ -46,6 +46,7 @@ import {
   classifyToken2022ClmmPair,
   isToken2022ClmmAccountError,
   isToken2022ClmmPolicyError,
+  parseToken2022PumpSwapMetadataMint,
   type Token2022ClmmAccount,
 } from "./token2022Clmm.js";
 import { MIMIR_COND } from "./liveness.js";
@@ -843,25 +844,15 @@ function assertSupportedPumpSwapSelection(
   pools: readonly MintOracleDiscoveredPool[],
   baseMint: PublicKey,
 ): void {
-  const pumps = pools.filter((pool) => pool.family === "pumpswap");
-  if (pumps.length === 0) return;
-  const pump = pumps[0]!;
-  const pumpVersion = pump.adapterVersion ?? (pump.token2022Mint === undefined ? VERSION_V0 : 1);
-  if (pumps.length !== 1) throw new Error("PumpSwapRequiresSingleSelectedSource");
-  if (pools.length === 1) {
-    if (pumpVersion === 1 && pump.token2022Mint !== undefined &&
-        !toPublicKey(pump.token2022Mint, "Token2022Mint").equals(baseMint)) {
-      throw new Error("PumpSwapV1RequiresToken2022Base");
-    }
-    return;
+  const token2022 = pools.filter((pool) => pool.token2022Mint !== undefined);
+  const token2022Set = token2022.length > 0 ||
+    pools.some((pool) => pool.tokenProgram !== undefined && toPublicKey(pool.tokenProgram, "TokenProgram").equals(SPL_TOKEN_2022_PROGRAM_ID));
+  if (token2022Set && pools.some((pool) => pool.family !== "pumpswap" && pool.family !== "raydium-clmm" && pool.family !== "meteora-dlmm")) {
+    throw new Error("Token2022VenueUnsupported");
   }
-  const dlmm = pools.find((pool) => pool.family === "meteora-dlmm");
-  const dlmmVersion = dlmm?.adapterVersion ?? (dlmm?.token2022Mint === undefined ? VERSION_V0 : 1);
-  if (pools.length !== 2 || dlmm == null || pumpVersion !== 1 || dlmmVersion !== 1 ||
-      pump.token2022Mint === undefined || dlmm.token2022Mint === undefined ||
-      !toPublicKey(pump.token2022Mint, "Token2022Mint").equals(baseMint) ||
-      !toPublicKey(dlmm.token2022Mint, "Token2022Mint").equals(baseMint)) {
-    throw new Error("PumpSwapRequiresSingleSelectedSource");
+  if (pools.some((pool) => pool.family === "pumpswap") &&
+      token2022.some((pool) => !toPublicKey(pool.token2022Mint!, "Token2022Mint").equals(baseMint))) {
+    throw new Error("PumpSwapV1RequiresToken2022Base");
   }
 }
 
@@ -1817,44 +1808,6 @@ function pumpSwapCOptionNone(
   return end <= data.length && data.subarray(offset, end).every((byte) => byte === 0);
 }
 
-function readPumpSwapTlv(
-  data: Buffer,
-  cursor: number,
-): { type: number; value: Buffer; next: number } | null {
-  if (cursor + 4 > data.length) return null;
-  const length = data.readUInt16LE(cursor + 2);
-  const next = cursor + 4 + length;
-  return next <= data.length
-    ? { type: data.readUInt16LE(cursor), value: data.subarray(cursor + 4, next), next }
-    : null;
-}
-
-function isStrictPumpSwapTokenMetadata(data: Buffer, mint: PublicKey): boolean {
-  if (
-    data.length < 80 ||
-    data.length > 512 ||
-    data.subarray(0, 32).some((byte) => byte !== 0) ||
-    !data.subarray(32, 64).equals(mint.toBuffer())
-  ) {
-    return false;
-  }
-  let cursor = 64;
-  try {
-    for (let index = 0; index < 3; index += 1) {
-      if (cursor + 4 > data.length) return false;
-      const length = data.readUInt32LE(cursor);
-      cursor += 4;
-      const end = cursor + length;
-      if (end > data.length) return false;
-      new TextDecoder("utf-8", { fatal: true }).decode(data.subarray(cursor, end));
-      cursor = end;
-    }
-  } catch {
-    return false;
-  }
-  return cursor + 4 === data.length && data.readUInt32LE(cursor) === 0;
-}
-
 function isStrictPumpSwapBaseMint(
   data: Buffer,
   mint: PublicKey,
@@ -1862,41 +1815,21 @@ function isStrictPumpSwapBaseMint(
 ): boolean {
   if (
     data.length < SPL_MINT_ACCOUNT_LEN ||
-    data[SPL_MINT_OFFSET_DECIMALS]! < 6 ||
-    data[SPL_MINT_OFFSET_DECIMALS]! > 9 ||
+    data[SPL_MINT_OFFSET_DECIMALS]! > 18 ||
     data[SPL_MINT_OFFSET_IS_INITIALIZED] !== 1 ||
-    readU64LE(data, SPL_MINT_OFFSET_SUPPLY) === 0n ||
-    !pumpSwapCOptionNone(data, 0, 32) ||
-    !pumpSwapCOptionNone(data, 46, 32)
+    readU64LE(data, SPL_MINT_OFFSET_SUPPLY) === 0n
   ) {
     return false;
   }
   if (data.length === SPL_MINT_ACCOUNT_LEN) return true;
-  if (
-    !tokenProgram.equals(SPL_TOKEN_2022_PROGRAM_ID) ||
-    data.length < 318 ||
-    data.length > 750 ||
-    data.subarray(82, 165).some((byte) => byte !== 0) ||
-    data[165] !== 1
-  ) {
+  if (!tokenProgram.equals(SPL_TOKEN_2022_PROGRAM_ID)) return false;
+  try {
+    parseToken2022PumpSwapMetadataMint({ account: { address: mint.toBase58() as Token2022ClmmAccount["address"], owner: tokenProgram.toBase58() as Token2022ClmmAccount["owner"], data },
+      expectedMint: mint.toBase58() as Token2022ClmmAccount["address"], expectedDecimals: data[SPL_MINT_OFFSET_DECIMALS]! });
+    return true;
+  } catch {
     return false;
   }
-  const extensions = data.subarray(166);
-  const pointer = readPumpSwapTlv(extensions, 0);
-  if (
-    pointer == null ||
-    pointer.type !== 18 ||
-    pointer.value.length !== 64 ||
-    pointer.value.subarray(0, 32).some((byte) => byte !== 0) ||
-    !pointer.value.subarray(32).equals(mint.toBuffer())
-  ) {
-    return false;
-  }
-  const metadata = readPumpSwapTlv(extensions, pointer.next);
-  return metadata != null &&
-    metadata.type === 19 &&
-    metadata.next === extensions.length &&
-    isStrictPumpSwapTokenMetadata(metadata.value, mint);
 }
 
 function pumpSwapPoolDataIsEligible(data: Buffer): boolean {
@@ -2847,7 +2780,7 @@ export async function verifyMintOraclePoolsWithRpc(
     args.connection,
     baseMint,
     quoteMint,
-    args.pools.some((pool) => pool.family === "raydium-clmm" || pool.family === "meteora-dlmm"),
+    args.pools.every((pool) => pool.family === "raydium-clmm" || pool.family === "meteora-dlmm"),
   );
 
   const poolContexts = args.pools.map((pool) => {

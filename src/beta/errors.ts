@@ -439,9 +439,9 @@ export function betaError(
 
 export function explainMimirBetaTokenRefusal(code: string | null | undefined, reason?: MimirBetaIneligibleReason | null): string | null {
   if (typeof reason === "object" && reason?.kind === "TOKEN_2022_FAMILY_UNSUPPORTED") {
-    const family = ({ "meteora-damm-v2": "Meteora DAMM v2", "raydium-amm-v4": "Raydium AMM v4", "raydium-cpmm": "Raydium CPMM" } as Record<string, string>)[reason.family] ?? reason.family;
-    return `${family} does not support Token-2022 pricing. Choose a supported pool.`;
+    return "Mimir reads Token-2022 tokens only from Raydium CLMM, Meteora DLMM and PumpSwap pools. Choose a supported pool.";
   }
+  if (typeof reason === "object" && reason?.kind === "UNAVAILABLE_NOW") return reason.detail;
   if (reason === "PUMPSWAP_POOL_BASE_SUPPLY_ZERO") {
     return "This PumpSwap pool's native base token has zero supply, so this pair orientation isn't supported. Choose another pool.";
   }

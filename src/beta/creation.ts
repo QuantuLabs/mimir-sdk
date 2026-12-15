@@ -502,104 +502,46 @@ async function loadGlobalContext(args: {
     betaError("CREATION_CONTEXT_REQUIRED", "mint or collateral token account missing");
   }
   const baseAccount = args.baseMint ? map.get(args.baseMint) ?? betaError("CREATION_CONTEXT_REQUIRED", "base mint missing") : null;
-  const clmmV1Bindings = args.selectedSourceBindings?.filter((binding) => binding.adapterType === 1 && binding.adapterVersion === 1) ?? [];
-  const dlmmV1Bindings = args.selectedSourceBindings?.filter((binding) => binding.adapterType === 3 && binding.adapterVersion === 1) ?? [];
-  const pumpV1Bindings = args.selectedSourceBindings?.filter((binding) => binding.adapterType === 6 && binding.adapterVersion === 1) ?? [];
+  const t22Bindings = args.selectedSourceBindings?.filter((binding) => binding.tokenProgramId === MIMIR_BETA_TOKEN_2022_PROGRAM_ID) ?? [];
   let quoteMint: MimirBetaSplMintContext;
   let baseMint: MimirBetaSplMintContext | null;
-  if (clmmV1Bindings.length > 0) {
-    const token2022MintAddress = clmmV1Bindings[0]!.token2022Mint;
-    if (!baseAccount || token2022MintAddress === null || clmmV1Bindings.length !== args.selectedSourceBindings!.length ||
-        clmmV1Bindings.some((binding) => binding.token2022Mint !== token2022MintAddress)) {
-      betaError("PLAN_STALE", "Token-2022 feed mint requires exclusively bound CLMM V1 sources");
+  if (t22Bindings.length > 0) {
+    const bindings = args.selectedSourceBindings!, mintAddress = t22Bindings[0]!.token2022Mint ?? baseAccount?.address;
+    if (!baseAccount || bindings.length !== t22Bindings.length || bindings.some((binding) => (binding.token2022Mint ?? baseAccount.address) !== mintAddress ||
+        (binding.adapterVersion === 1 && (binding.adapterType === 6 ? binding.staticAccounts[0] : binding.staticAccounts.at(-1))?.address !== mintAddress))) {
+      betaError("PLAN_STALE", "Token-2022 sources must each bind the feed's Token-2022 mint");
     }
-    const baseIsToken2022 = baseAccount.owner === MIMIR_BETA_TOKEN_2022_PROGRAM_ID;
-    const quoteIsToken2022 = quoteAccount.owner === MIMIR_BETA_TOKEN_2022_PROGRAM_ID;
-    if (baseIsToken2022 === quoteIsToken2022 ||
-        (baseIsToken2022 ? baseAccount.address : quoteAccount.address) !== token2022MintAddress ||
-        (baseIsToken2022 ? quoteAccount.owner : baseAccount.owner) !== MIMIR_BETA_SPL_TOKEN_PROGRAM_ID) {
-      betaError("ACCOUNT_OWNER_MISMATCH", "CLMM V1 feed requires its bound Token-2022 mint and one classic SPL mint");
+    const t22IsBase = mintAddress === baseAccount.address, pump = bindings.some((binding) => binding.adapterType === 6);
+    const token2022Account = t22IsBase ? baseAccount : quoteAccount, classicAccount = t22IsBase ? quoteAccount : baseAccount;
+    if ((!t22IsBase && mintAddress !== quoteAccount.address) || token2022Account.owner !== MIMIR_BETA_TOKEN_2022_PROGRAM_ID ||
+        classicAccount.owner !== MIMIR_BETA_SPL_TOKEN_PROGRAM_ID) {
+      betaError("ACCOUNT_OWNER_MISMATCH", "a Token-2022 feed pairs its Token-2022 mint with a classic SPL Token mint");
     }
-    const token2022Account = baseIsToken2022 ? baseAccount : quoteAccount;
-    let parsed: ReturnType<typeof classifyToken2022Mint>;
-    try {
-      parsed = classifyToken2022Mint({ account: token2022Account, expectedMint: token2022MintAddress,
-        expectedDecimals: token2022Account.data[44]!, nowUnix: 0n });
-    } catch (error) {
-      if (isToken2022ClmmAccountError(error)) betaError("ACCOUNT_MALFORMED", error.message, token2022Account.address);
-      if (isToken2022ClmmPolicyError(error)) betaError(error.code, error.message, token2022Account.address);
-      throw error;
+    if (bindings.some((binding) => binding.adapterType !== 1 && binding.adapterType !== 3 && binding.adapterType !== 6) || (pump && !t22IsBase)) {
+      betaError("INVALID_ARGUMENT", "Mimir reads Token-2022 tokens only from Raydium CLMM, Meteora DLMM and PumpSwap pools, PumpSwap only as the base");
     }
-    const token2022Mint: MimirBetaSplMintContext = { address: token2022Account.address, decimals: parsed.decimals,
-      supply: new DataView(token2022Account.data.buffer, token2022Account.data.byteOffset, token2022Account.data.byteLength).getBigUint64(36, true) };
-    const classicAccount = baseIsToken2022 ? quoteAccount : baseAccount;
-    const classicMint = decodeMimirBetaSplMint(classicAccount, deployment.tokenProgramId);
-    baseMint = baseIsToken2022 ? token2022Mint : classicMint;
-    quoteMint = quoteIsToken2022 ? token2022Mint : classicMint;
-  } else if (dlmmV1Bindings.length > 0 && pumpV1Bindings.length === 0) {
-    const bindings = args.selectedSourceBindings ?? [];
-    const token2022MintAddress = dlmmV1Bindings[0]!.token2022Mint;
-    if (bindings.length !== dlmmV1Bindings.length || dlmmV1Bindings.some((binding) =>
-        binding.tokenProgramId !== MIMIR_BETA_TOKEN_2022_PROGRAM_ID || binding.token2022Mint !== token2022MintAddress ||
-        binding.staticAccounts.at(-1)?.role !== "token2022-mint" ||
-        binding.staticAccounts.at(-1)?.address !== token2022MintAddress) ||
-        !baseAccount || token2022MintAddress === null ||
-        (token2022MintAddress !== baseAccount.address && token2022MintAddress !== quoteAccount.address) ||
-        (token2022MintAddress === baseAccount.address
-          ? baseAccount.owner !== MIMIR_BETA_TOKEN_2022_PROGRAM_ID || quoteAccount.owner !== deployment.tokenProgramId
-          : quoteAccount.owner !== MIMIR_BETA_TOKEN_2022_PROGRAM_ID || baseAccount.owner !== deployment.tokenProgramId)) {
-      betaError("PLAN_STALE", "DLMM V1 feed requires isolated, independently bound Token-2022 mint sources");
-    }
-    const token2022Account = token2022MintAddress === baseAccount.address ? baseAccount : quoteAccount;
-    if (token2022Account.data.length <= 82) betaError("PLAN_STALE", "DLMM V1 requires an extended Token-2022 mint", token2022Account.address);
-    let parsed: ReturnType<typeof classifyToken2022Mint>;
-    try {
-      parsed = classifyToken2022Mint({ account: token2022Account, expectedMint: token2022MintAddress,
-        expectedDecimals: token2022Account.data[44]!, nowUnix: 0n });
-    } catch (error) {
-      if (isToken2022ClmmAccountError(error)) betaError("ACCOUNT_MALFORMED", error.message, token2022Account.address);
-      if (isToken2022ClmmPolicyError(error)) betaError(error.code, error.message, token2022Account.address);
-      throw error;
-    }
-    const token2022Mint: MimirBetaSplMintContext = { address: token2022Account.address, decimals: parsed.decimals,
-      supply: new DataView(token2022Account.data.buffer, token2022Account.data.byteOffset, token2022Account.data.byteLength).getBigUint64(36, true) };
-    const classicAccount = token2022MintAddress === baseAccount.address ? quoteAccount : baseAccount;
-    const classicMint = decodeMimirBetaSplMint(classicAccount, deployment.tokenProgramId);
-    baseMint = token2022MintAddress === baseAccount.address ? token2022Mint : classicMint;
-    quoteMint = token2022MintAddress === quoteAccount.address ? token2022Mint : classicMint;
-  } else if (pumpV1Bindings.length > 0 ||
-      (baseAccount?.owner === MIMIR_BETA_TOKEN_2022_PROGRAM_ID &&
-        args.selectedSourceBindings?.some((binding) => binding.adapterType === 6))) {
-    const bindings = args.selectedSourceBindings ?? [];
-    if (!baseAccount || baseAccount.owner !== MIMIR_BETA_TOKEN_2022_PROGRAM_ID || quoteAccount.owner !== MIMIR_BETA_SPL_TOKEN_PROGRAM_ID ||
-        bindings.length === 0 || bindings.some((binding) => pumpV1Bindings.length > 0
-          ? (binding.adapterType !== 3 && binding.adapterType !== 6) || binding.adapterVersion !== 1 ||
-            binding.tokenProgramId !== MIMIR_BETA_TOKEN_2022_PROGRAM_ID || binding.token2022Mint !== baseAccount.address ||
-            (binding.adapterType === 3 && (binding.staticAccounts.at(-1)?.role !== "token2022-mint" ||
-              binding.staticAccounts.at(-1)?.address !== baseAccount.address))
-          : binding.adapterType !== 6 || (binding.adapterVersion === 1 && binding.token2022Mint !== baseAccount.address)) ||
-        (baseAccount.data.length !== 82 && pumpV1Bindings.length + dlmmV1Bindings.length !== bindings.length) ||
-        (dlmmV1Bindings.length > 0 && baseAccount.data.length === 82)) {
-      betaError("PLAN_STALE", "Token-2022 PumpSwap/DLMM sources require independent base-mint V1 bindings and classic quote");
+    if (bindings.some((binding) => binding.adapterType === 3) && token2022Account.data.length <= 82) {
+      betaError("INVALID_ARGUMENT", "Meteora DLMM reads only an extended Token-2022 mint", token2022Account.address);
     }
     let token2022Mint: MimirBetaSplMintContext;
-    if (baseAccount.data.length === 82) {
-      token2022Mint = decodeMimirBetaSplMint(baseAccount, MIMIR_BETA_TOKEN_2022_PROGRAM_ID);
+    if (pump && token2022Account.data.length === 82) {
+      token2022Mint = decodeMimirBetaSplMint(token2022Account, MIMIR_BETA_TOKEN_2022_PROGRAM_ID);
     } else {
-      let parsed: ReturnType<typeof classifyToken2022PumpSwapMetadataMint>;
+      let parsed: ReturnType<typeof classifyToken2022Mint>;
       try {
-        parsed = classifyToken2022PumpSwapMetadataMint({ account: baseAccount, expectedMint: baseAccount.address,
-          expectedDecimals: baseAccount.data[44]!, nowUnix: 0n });
+        parsed = (pump ? classifyToken2022PumpSwapMetadataMint : classifyToken2022Mint)({ account: token2022Account, expectedMint: token2022Account.address,
+          expectedDecimals: token2022Account.data[44]!, nowUnix: 0n });
       } catch (error) {
-        if (isToken2022ClmmAccountError(error)) betaError("ACCOUNT_MALFORMED", error.message, baseAccount.address);
-        if (isToken2022ClmmPolicyError(error)) betaError(error.code, error.message, baseAccount.address);
+        if (isToken2022ClmmAccountError(error)) betaError("ACCOUNT_MALFORMED", error.message, token2022Account.address);
+        if (isToken2022ClmmPolicyError(error)) betaError(error.code, error.message, token2022Account.address);
         throw error;
       }
-      token2022Mint = { address: baseAccount.address, decimals: parsed.decimals,
-        supply: new DataView(baseAccount.data.buffer, baseAccount.data.byteOffset, baseAccount.data.byteLength).getBigUint64(36, true) };
+      token2022Mint = { address: token2022Account.address, decimals: parsed.decimals,
+        supply: new DataView(token2022Account.data.buffer, token2022Account.data.byteOffset, token2022Account.data.byteLength).getBigUint64(36, true) };
     }
-    baseMint = token2022Mint;
-    quoteMint = decodeMimirBetaSplMint(quoteAccount, deployment.tokenProgramId);
+    const classicMint = decodeMimirBetaSplMint(classicAccount, deployment.tokenProgramId);
+    baseMint = t22IsBase ? token2022Mint : classicMint;
+    quoteMint = t22IsBase ? classicMint : token2022Mint;
   } else {
     quoteMint = decodeMimirBetaSplMint(quoteAccount, deployment.tokenProgramId);
     baseMint = baseAccount ? decodeMimirBetaSplMint(baseAccount, deployment.tokenProgramId) : null;
