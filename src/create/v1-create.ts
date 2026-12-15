@@ -29,7 +29,7 @@ import { MimirError } from '../easy/error.js';
 import { SolCreationContext, type MimirBetaFundingCosts } from './creation-context.js';
 import { decodeMimirBrowserSourceRingV1 as decodeSourceObservationRingV1Header } from '../internal/nativeMonoRefreshCore.js';
 import { CREATE_COMPUTE_UNIT_LIMIT, classicLiveGap, liveGapRefusal, mediaMemoInstruction, medianX64, readPoolPrices, RENT_SYSVAR, rentExemptLamports,
-  resolveV1Owner, toleranceLine, toleranceOf, venueLabel, rowLabel, conditionWords, conditionedRowWords } from './helpers.js';
+  resolveV1Owner, toleranceLine, toleranceOf, venueLabel, rowLabel, conditionWords, conditionedRowWords, shortAddress } from './helpers.js';
 import { decodeMimirBetaTicker } from '../beta/abi.js';
 import { MIMIR_PARAM_BOUNDS } from '../beta/params.js';
 import { MIMIR_BETA_SYSTEM_PROGRAM_ID } from '../beta/deployment.js';
@@ -358,12 +358,17 @@ export async function draftV1Classic(deps: V1CreationDependencies, args: Prepare
     cluster: deps.deployment.cluster === 'mainnet-beta' ? 'mainnet' : deps.deployment.cluster, ...(solFeed ? { solFeed } : {}) });
   const v1 = await creation(args.pools).catch(async (error: unknown) => {
     if (!(error instanceof MimirV1CreationTooLargeError) || args.pools.length < 2) throw error;
-    for (let k = args.pools.length - 1; k > 0; k--) {
-      const fits = await creation(args.pools.slice(0, k), args.recipes?.slice(0, k)).then(() => true, (e: unknown) => e instanceof MimirV1CreationTooLargeError ? false : null);
-      if (fits) throw new MimirV1CreationTooLargeError(error.bytes, error.keys, { pools: args.pools.length, fits: k });
-      if (fits === null) break;
+    let best: { i: number; bytes?: number; keys: number } | undefined;
+    for (const [i] of args.pools.entries()) {
+      const others = <T>(xs: readonly T[] | undefined) => xs?.filter((_, j) => j !== i);
+      const size = await creation(others(args.pools)!, others(args.recipes)).then((v) => v.plan.size,
+        (e: unknown) => e instanceof MimirV1CreationTooLargeError ? { bytes: e.bytes, keys: e.keys } : null);
+      if (size && (!best || (size.bytes ?? Infinity) < (best.bytes ?? Infinity) || ((size.bytes ?? Infinity) === (best.bytes ?? Infinity) && size.keys < best.keys))) best = { i, ...size };
     }
-    throw error;
+    if (!best) throw error;
+    const pool = args.pools[best.i]!;
+    throw new MimirV1CreationTooLargeError(error.bytes, error.keys, { pools: args.pools.length, pool: shortAddress(pool.pool), venue: venueLabel(pool.family),
+      ...(best.bytes === undefined ? {} : { bytes: best.bytes }), keys: best.keys });
   });
   const gate = await assertV1ClassicRefreshFits(deps, args, v1, solFeed, coherence, (args as PrepareSimpleFeedArgs & { refreshFitReads?: V1ClassicRefreshReads }).refreshFitReads).catch((error: unknown) => {
     if (error instanceof MimirBetaError || deps.isTransportError?.(error) || error instanceof UnpriceableFeedError) throw error;

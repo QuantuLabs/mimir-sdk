@@ -191,16 +191,20 @@ it('a SOL-quoted Classic prepares whatever the SOL feed snapshot says, without r
 });
 
 const CPMM_N5: Family[] = ['raydium-clmm', 'raydium-clmm', 'raydium-clmm', 'raydium-clmm', 'raydium-cpmm'];
-it('an N5 Classic with a Raydium CPMM row too large to create is refused with the too-many-sources copy, not the generic one', async () => {
+it('an N5 Classic too large to create is refused naming its size, the limit and the pool to remove first, not the generic copy', async () => {
   const { rpc, args } = await shape(CPMM_N5, 5);
   const refused = await prepareV1SimpleFeed({ deployment, rpc, ...reach } as never, args).catch((e: unknown) => e);
   expect((refused as MimirBetaError).code).toBe('CREATION_TOO_LARGE');
-  // Measured with the same builder: its first four pools fit one creation transaction.
-  expect((refused as V1.MimirV1CreationTooLargeError).fit).toEqual({ pools: 5, fits: 4 });
-  expect((refused as Error).message).toMatch(/5 pools do not fit one creation transaction; the first 4 do: pass at most 4 pools$/);
+  // Measured with the same builder without each pool in turn: the named pool is the one whose removal leaves the fewest bytes, and the rest fit.
   const given = args as unknown as { pools: MimirBetaEligiblePool[] };
-  const four = await draftV1Classic({ deployment, rpc, ...reach } as never, { ...given, pools: given.pools.slice(0, 4) } as never);
-  expect(four.v1.plan.size.fits).toBe(true);
+  const without = await Promise.all(given.pools.map((_, i) => draftV1Classic({ deployment, rpc, ...reach } as never,
+    { ...given, pools: given.pools.filter((_, j) => j !== i) } as never).then((d) => d.v1.plan.size)));
+  expect(without.every((w) => w.fits)).toBe(true);
+  const i = without.findIndex((w) => w.bytes === Math.min(...without.map((x) => x.bytes!))), named = given.pools[i]!;
+  const { bytes, keys, remove } = refused as V1.MimirV1CreationTooLargeError, short = Helpers.shortAddress(named.pool), venue = Helpers.venueLabel(named.family);
+  expect(remove).toEqual({ pools: 5, pool: short, venue, bytes: without[i]!.bytes, keys: without[i]!.keys });
+  expect((refused as Error).message).toBe(`CREATION_TOO_LARGE:5 pools need a creation transaction of ${bytes === undefined ? '' : `${bytes} bytes and `}${keys} accounts; one transaction allows 4096 bytes and 64 accounts. `
+    + `Remove the ${venue} pool ${short} first: it adds the most (without it, ${without[i]!.bytes} bytes and ${without[i]!.keys} accounts)`);
   expect(rpc.sendTransaction).not.toHaveBeenCalled();
 });
 

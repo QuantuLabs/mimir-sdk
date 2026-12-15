@@ -16,11 +16,15 @@ import {
   type MimirV1ClassicDefinition, type MimirV1CompositeParams, type MimirV1CreateClassicAccounts, type MimirV1CreateCompositeAccounts, type MimirV1CreateHead,
 } from "./build.js";
 
-/** A shape whose single creation transaction exceeds Transaction v1 (4,096 B or 64 keys). `fit`: of `pools` given, the first `fits` do fit. */
+/** A shape whose single creation transaction exceeds Transaction v1 (4,096 B or 64 keys). `remove`: of `pools` given, the one whose removal shrinks it most, and the size without it. */
 export class MimirV1CreationTooLargeError extends MimirBetaError {
-  constructor(readonly bytes: number | undefined, readonly keys: number, readonly fit?: Readonly<{ pools: number; fits: number }>) {
-    super("CREATION_TOO_LARGE", `V1 creation transaction is ${bytes ?? "unserializable"} B / ${keys} keys; Transaction v1 allows ${MIMIR_BETA_TRANSACTION_V1_MAX_BYTES} B / ${MIMIR_BETA_TRANSACTION_V1_MAX_ACCOUNTS} keys`
-      + (fit ? `. ${fit.pools} pools do not fit one creation transaction; the first ${fit.fits} do: pass at most ${fit.fits} pool${fit.fits === 1 ? "" : "s"}` : ""));
+  constructor(readonly bytes: number | undefined, readonly keys: number,
+    readonly remove?: Readonly<{ pools: number; pool: string; venue: string; bytes?: number; keys: number }>) {
+    const size = (b: number | undefined, k: number) => `${b === undefined ? "" : `${b} bytes and `}${k} accounts`;
+    super("CREATION_TOO_LARGE", remove
+      ? `${remove.pools} pools need a creation transaction of ${size(bytes, keys)}; one transaction allows ${MIMIR_BETA_TRANSACTION_V1_MAX_BYTES} bytes and ${MIMIR_BETA_TRANSACTION_V1_MAX_ACCOUNTS} accounts. `
+        + `Remove the ${remove.venue} pool ${remove.pool} first: it adds the most (without it, ${size(remove.bytes, remove.keys)})`
+      : `V1 creation transaction is ${bytes ?? "unserializable"} B / ${keys} keys; Transaction v1 allows ${MIMIR_BETA_TRANSACTION_V1_MAX_BYTES} B / ${MIMIR_BETA_TRANSACTION_V1_MAX_ACCOUNTS} keys`);
     this.name = "MimirV1CreationTooLargeError";
   }
 }
