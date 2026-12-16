@@ -580,7 +580,7 @@ async function simulateFirstPrice(deps: V1CreationDependencies, ticker: string, 
 
 /**
  * C5: the Classic's first price must be Fresh (status 0, a snapshot slot and a non-zero mantissa); otherwise each row and limit is named.
- * Rows that each price but do not publish together are named by the split check's cross-row rule when it names one.
+ * Rows each clean while the set is not ready are named by the split check (each row alone, then the program's cross-row rule) when it refuses.
  */
 async function assertFirstPriceFresh(deps: V1CreationDependencies, args: PrepareSimpleFeedArgs, v1: V1Creation,
   refresh: MimirBetaInstruction, rowCount: number, lend: Lend, split: () => Promise<string | undefined>): Promise<string | undefined> {
@@ -590,13 +590,13 @@ async function assertFirstPriceFresh(deps: V1CreationDependencies, args: Prepare
   if (!(bytes instanceof Uint8Array)) return `${args.ticker}: ${bytes.unchecked}`;
   const no = notFresh(decodeV1ClassicFeed(bytes, v1.feed), args.ticker, v1.policy, (row) => `${args.ticker} · ${rowLabel(row)}`);
   if (!no) return;
-  if (no.together) await split().catch((e: unknown) => { if (e instanceof UnpriceableFeedError && !e.retry) throw e; });
+  if (no.clean) await split().catch((e: unknown) => { if (e instanceof UnpriceableFeedError && !e.retry) throw e; });
   throw new UnpriceableFeedError(`${no.words}. Choose other pools. Nothing was sent.`, { cause: no.detail });
 }
 
 /**
  * Why a simulated Classic first price is not Fresh, in words: each row over its confidence limit, the dispersion, else each conditioned row; null
- * when Fresh. `together`: none of these named, its rows price alone but not together.
+ * when Fresh. `clean`: none of these named and no row has a condition of its own.
  */
 function notFresh(feed: ReturnType<typeof decodeV1ClassicFeed>, ticker: string, policy: V1Creation['policy'], name: (row: ClassicRow) => string) {
   const p = feed.prefix;
@@ -607,10 +607,10 @@ function notFresh(feed: ReturnType<typeof decodeV1ClassicFeed>, ticker: string, 
   });
   const dispersion = u16(p, V1Layout.OFFSET_DISPERSION_BPS);
   if (dispersion > policy.maxDispersionBps) named.push(`${ticker}: pools ${pct(dispersion)} from their median · limit ${pct(policy.maxDispersionBps)}`);
-  const why = classicNoPrice(feed, name), together = !named.length && why.together;
-  return { words: named.length ? named.join('; ') : together ? `${ticker}: ${NOT_TOGETHER}`
+  const why = classicNoPrice(feed, name), clean = !named.length && why.clean;
+  return { words: named.length ? named.join('; ') : clean ? `${ticker}: ${CLEAN_NOT_READY}`
     : why.rows.join('; ') || `${ticker}: its first price would not be fresh${why.conditions ? ` (${conditionWords(why.conditions)})` : ''}`,
-    detail: why.detail, together };
+    detail: why.detail, clean };
 }
 
 /**
@@ -666,13 +666,13 @@ const u64 = (b: Uint8Array, at: number) => new DataView(b.buffer, b.byteOffset, 
 const u32 = (b: Uint8Array, at: number) => new DataView(b.buffer, b.byteOffset, b.byteLength).getUint32(at, true);
 const u128 = (b: Uint8Array, at: number) => u64(b, at) | u64(b, at + 8) << 64n;
 type ClassicRow = ReturnType<typeof decodeV1ClassicFeed>['rows'][number];
-const NOT_TOGETHER = "its pools price alone but not together within Mimir's limits";
-/** A Degraded Classic's conditioned rows in words. `together`: not ready over rows that are each clean, ready and not sampled, so no row is named. */
+const CLEAN_NOT_READY = 'not ready to publish';
+/** A Degraded Classic's conditioned rows in words. `clean`: not ready over rows that are each clean, ready and not sampled, so no row is named. */
 const classicNoPrice = (f: ReturnType<typeof decodeV1ClassicFeed>, name: (row: ClassicRow) => string = rowLabel) => {
   const p = f.prefix, degraded = p[V1Layout.OFFSET_STATUS] === 1, conditions = degraded ? u16(p, V1Layout.OFFSET_LB_CONDITIONS) : 0, marked = degraded ? p[V1Layout.OFFSET_LB_SOURCES]! : 0;
-  const together = f.rows.length > 1 && (conditions & MIMIR_COND.NOT_READY) !== 0 && f.rows.every((row) =>
+  const clean = f.rows.length > 1 && (conditions & MIMIR_COND.NOT_READY) !== 0 && f.rows.every((row) =>
     row.descriptor.mode !== V1Layout.MODE_SAMPLED_INTERVAL && stampCond(row.ring) === 0 && ((ringOf(row.ring)?.windowFlags ?? 0) & 1) !== 0);
-  return { rows: together ? [] : conditionedRowWords(f.rows, marked, conditions, (i) => name(f.rows[i]!)), conditions, together,
+  return { rows: clean ? [] : conditionedRowWords(f.rows, marked, conditions, (i) => name(f.rows[i]!)), conditions, clean,
     detail: `status ${p[V1Layout.OFFSET_STATUS]}, conditions ${conditions}, conditioned rows ${marked}` };
 };
 type Named = Readonly<{ who: string; address?: Address }>;
@@ -708,7 +708,7 @@ const compositeNoPrice = (c: ReturnType<typeof decodeV1CompositeFeed>, row: (i: 
  */
 export function noPriceWords(data: Uint8Array, address: Address, components: readonly Readonly<{ feed: string; feedId: string; ticker: string }>[] = []):
   Readonly<{ words: string; detail: string; components?: Address[] }> | null {
-  let why: Readonly<{ rows: string[]; conditions: number; detail: string; components?: Address[]; together?: boolean }>;
+  let why: Readonly<{ rows: string[]; conditions: number; detail: string; components?: Address[]; clean?: boolean }>;
   try { why = classicNoPrice(decodeV1ClassicFeed(data, address)); } catch {
     try {
       const c = decodeV1CompositeFeed(data, address);
@@ -718,7 +718,7 @@ export function noPriceWords(data: Uint8Array, address: Address, components: rea
       });
     } catch { return null; }
   }
-  return { words: why.rows.join('; ') || (why.together ? NOT_TOGETHER : conditionWords(why.conditions)), detail: why.detail,
+  return { words: why.rows.join('; ') || (why.clean ? CLEAN_NOT_READY : conditionWords(why.conditions)), detail: why.detail,
     ...why.components?.length ? { components: why.components } : {} };
 }
 

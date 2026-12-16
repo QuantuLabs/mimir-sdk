@@ -356,7 +356,7 @@ it('a split creation refuses where the fused first price would, before CREATE: e
     .toEqual([undefined, undefined, 2, true]);
 });
 
-it('a Classic whose rows each price but do not publish together names the cross-row rule, else says so, never a warm-up', async () => {
+it('a Classic not ready over clean rows names the refusal the split check proves, else only "not ready", never a warm-up', async () => {
   const name = (args: unknown, i: number) => { const pool = (args as { pools: MimirBetaEligiblePool[] }).pools[i]!; return `FIT · ${Helpers.venueLabel(pool.family)} pool ${Helpers.shortAddress(pool.pool)}`; };
   const { rpc, args } = await shape(['orca-whirlpool', 'raydium-clmm'], 2);
   const d = await draftV1Classic({ deployment, rpc, ...reach } as never, args), r = rpc as unknown as { simulateTransaction: unknown }, wires: string[] = [];
@@ -368,8 +368,8 @@ it('a Classic whose rows each price but do not publish together names the cross-
     fused.set(HBYR_RING, row.ring.byteOffset); v.setUint16(row.ring.byteOffset + 104, 10, true); v.setUint16(row.ring.byteOffset + 376, 10, true);
   }
   fused[104] = 1; v.setBigUint64(116, 9n, true); v.setUint16(180, 256, true); fused[186] = 3;
-  expect(noPriceWords(fused, d.v1.feed)).toEqual({ words: "its pools price alone but not together within Mimir's limits", detail: 'status 1, conditions 256, conditioned rows 3' });
-  for (const [second, words] of [[1.05, `${name(args, 0)}: 2.43% from the pools' median · limit 2%`], [1.02, "FIT: its pools price alone but not together within Mimir's limits"]] as const) {
+  expect(noPriceWords(fused, d.v1.feed)).toEqual({ words: 'not ready to publish', detail: 'status 1, conditions 256, conditioned rows 3' });
+  for (const [second, words] of [[1.05, `${name(args, 0)}: 2.43% from the pools' median · limit 2%`], [1.02, 'FIT: not ready to publish']] as const) {
     wires.length = 0;
     r.simulateTransaction = answers([fused, firstPrice(d.v1.feed), firstPrice(d.v1.feed, { price: second })], wires);
     await expect(d.gate()).rejects.toThrow(`${words}. Choose other pools. Nothing was sent.`);
