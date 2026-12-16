@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.9.4 - 2026-12-16
+
+### Fixed
+
+- On the session route, the first price is checked with the owner's SOL whatever fee-payer error the preflight returns, `InvalidAccountForFee` included.
+- Creating and refreshing a feed on Raydium CLMM, Orca or Meteora DLMM checks the pool's accounts under the current Clock, also when a tick or bin array was missing at discovery.
+- A preparation that went stale while it was built (`PREPARATION_STALE`) maps to `PLAN_STALE`, retry `now`, so `createFeed` and `sendWithFreshPrice` build it again from fresh reads.
+- When a child refresh already landed, the error of `sendWithFreshPrice` names the paid child refreshes and keeps its own fields.
+
 ## 0.9.3 - 2026-12-14
 
 For the current Mimir program: refresh fees, pause, Token-2022 transfer fees, and indexes over feeds with several pools.
