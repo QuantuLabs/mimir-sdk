@@ -8,8 +8,8 @@ import type { ServerStep, StepReceiptJson } from "./mimir.js";
 /** One server call of the split: send the signed step if given, then return the next unsigned step or `ready`. */
 export async function serverStep({ args, payer, rpcUrl, wsUrl, rebroadcastMs, plan, prepare, bound, toUsdc }: { args: { resume?: ServerStep; signed?: string; after?: readonly StepReceiptJson[] }; payer: string; rpcUrl: string; wsUrl?: string;
   rebroadcastMs: number; plan: (payer: string) => Promise<FeedPlan | CompositePlan>; prepare: (plan: FeedPlan | CompositePlan, index: number) => Promise<StepToSign>;
-  bound: (feed: string, payer: string) => Promise<boolean>; toUsdc: (prices: ChainPrice[]) => Promise<Price[]> }): Promise<ServerStep> {
-  const { submit, facadeRpc, admitSigned, createdAndPriced, stepJson, unsignedFromWire, wireFacts, landedBuy, shownWarnings, checkedWarnings, withSignatures } = await import("./create/facade.js");
+  bound: (feed: string, payer: string, slot: bigint) => Promise<boolean>; toUsdc: (prices: ChainPrice[]) => Promise<Price[]> }): Promise<ServerStep> {
+  const { submit, facadeRpc, admitSigned, createdAndPriced, stepJson, unsignedFromWire, wireFacts, landedBuy, shownWarnings, checkedWarnings, withSignatures, typed } = await import("./create/facade.js");
   const { base64, fromBase64 } = await import("./beta/bytes.js");
   const rpc = facadeRpc(rpcUrl), after: StepReceiptJson[] = [];
   const finalized = async (signature: string) => (await rpc.getSignatureStatuses([signature as never], { searchTransactionHistory: true }).send()).value[0];
@@ -70,12 +70,15 @@ export async function serverStep({ args, payer, rpcUrl, wsUrl, rebroadcastMs, pl
   }
   const feed = args.resume?.state === "sign" ? args.resume.step.feed : args.resume?.state === "ready" ? args.resume.feed : null;
   const priced = after.flatMap((r) => r.kind === "create+price" || r.kind === "first-price" ? [BigInt(r.slot)] : []);
-  if (feed && priced.length && await createdAndPriced(rpc, feed, payer, priced.reduce((a, b) => a > b ? a : b)) && await bound(feed, payer)) {
-    const { getPrice } = await import("./easy/refresh.js");
-    const price = (await toUsdc([await getPrice(feed, { rpc: rpcUrl, live: false })]))[0]!;
-    return { state: "ready", ticker: price.ticker!, feed, price: JSON.parse(JSON.stringify(price, (_k, v) => (typeof v === "bigint" ? v.toString() : v))), signatures: after, cost: { sol: "0" }, after, ...reduced(args.resume?.warnings) };
-  }
-  try { return await next(await plan(payer)); } catch (e) {
+  try {
+    const slot = priced.reduce((a, b) => a > b ? a : b, 0n);
+    const read = feed && priced.length ? await createdAndPriced(rpc, feed, payer, slot).then(async (p) => p && await bound(feed, payer, slot) ? p : null).catch(typed) : null;
+    if (feed && read) {
+      const price = (await toUsdc([read]))[0]!;
+      return { state: "ready", ticker: price.ticker!, feed, price: JSON.parse(JSON.stringify(price, (_k, v) => (typeof v === "bigint" ? v.toString() : v))), signatures: after, cost: { sol: "0" }, after, ...reduced(args.resume?.warnings) };
+    }
+    return await next(await plan(payer));
+  } catch (e) {
     throw e instanceof MimirError && !e.signatures?.length && (prior.length || after.length) ? withSignatures(e, kept(after)) : e;
   }
 }

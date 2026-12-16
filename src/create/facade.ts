@@ -377,16 +377,18 @@ async function ownUnpricedFeed(rpc: Rpc, payer: string, claim: Uint8Array, kind:
   return { feed, feedId: getAddressDecoder().decode(id) as string, rows, maxRefreshFeeLamports, hasChildren };
 }
 
-/** @internal The feed at finalized, read at `slot` or later, is a Mimir account created by `payer` and priced: the server split's `ready`, decided from chain state only. */
-export async function createdAndPriced(rpc: Rpc, feed: string, payer: string, slot?: bigint): Promise<boolean> {
-  const read = (await rpc.getAccountInfo(feed as Address, { commitment: 'finalized', encoding: 'base64', ...(slot ? { minContextSlot: slot } : {}) }).send()).value;
-  if (!read || read.owner !== MIMIR_MAINNET_DEPLOYMENT.mimirProgramId) return false;
-  const data = fromBase64(read.data[0]);
-  try { const v1 = decodeV1ClassicFeed(data, feed as Address); return v1.owner.creator === payer && ((v1.proof?.flags ?? 0) & K.PROOF_FLAG_VALID) !== 0; } catch { /* not a classic */ }
+/** @internal The price of the feed at finalized, read at `slot` or later, when it is a Mimir account created by `payer` and priced, else null: the server split's `ready`, decided from chain state only. */
+export async function createdAndPriced(rpc: Rpc, feed: string, payer: string, slot?: bigint): Promise<Price | null> {
+  const { context, value: read } = await rpc.getAccountInfo(feed as Address, { commitment: 'finalized', encoding: 'base64', ...(slot ? { minContextSlot: slot } : {}) }).send();
+  if (!read || read.owner !== MIMIR_MAINNET_DEPLOYMENT.mimirProgramId) return null;
+  const data = fromBase64(read.data[0]), price = () => decodePrice({ address: feed, owner: read.owner, executable: read.executable, data }, { slot: context.slot });
+  let classic: ReturnType<typeof decodeV1ClassicFeed> | undefined;
+  try { classic = decodeV1ClassicFeed(data, feed as Address); } catch { /* not a classic */ }
+  if (classic) return classic.owner.creator === payer && ((classic.proof?.flags ?? 0) & K.PROOF_FLAG_VALID) !== 0 ? price() : null;
   try {
-    const v1 = decodeV1CompositeFeed(data, feed as Address);
-    return v1.config.creator === payer && (await decodePrice({ address: feed, owner: read.owner, executable: read.executable, data }, { slot: 0n })).status !== 'none';
-  } catch { return false; }
+    const p = decodeV1CompositeFeed(data, feed as Address).config.creator === payer ? await price() : null;
+    return p && p.status !== 'none' ? p : null;
+  } catch { return null; }
 }
 
 /** The plan: steps, estimated SOL, prompts, recipe trade-offs and warnings. Builds and signs nothing. */
@@ -1101,10 +1103,10 @@ async function readLandedBuy(rpc: Rpc, after: readonly BuyReceipt[], payer: stri
   return undefined;
 }
 
-/** @internal The ticker claim of `ticker` points at `feed` (finalized). */
-export async function claimsFeed(rpc: Rpc, ticker: string, feed: string): Promise<boolean> {
+/** @internal The ticker claim of `ticker` points at `feed` (finalized, read at `slot` or later). */
+export async function claimsFeed(rpc: Rpc, ticker: string, feed: string, slot?: bigint): Promise<boolean> {
   const [claim] = await findMimirV1TickerClaimPda(MIMIR_MAINNET_DEPLOYMENT.mimirProgramId, ticker.toUpperCase());
-  const held = (await rpc.getAccountInfo(claim, { commitment: 'finalized', encoding: 'base64' }).send()).value;
+  const held = (await rpc.getAccountInfo(claim, { commitment: 'finalized', encoding: 'base64', ...(slot ? { minContextSlot: slot } : {}) }).send()).value;
   return !!held && held.owner === MIMIR_MAINNET_DEPLOYMENT.mimirProgramId && decodeMimirTickerClaim(fromBase64(held.data[0])).config === feed;
 }
 

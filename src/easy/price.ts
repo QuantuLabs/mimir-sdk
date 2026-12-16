@@ -214,7 +214,8 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
  * One read-only JSON-RPC call; transport and RPC errors become a `MimirError` "RPC". HTTP 429/503 is retried twice, never before
- * Retry-After (seconds or HTTP-date) or else after 1 s then 2 s, within 20 s in total; a longer requested wait fails at once. Internal to the easy API.
+ * Retry-After (seconds or HTTP-date) or else after 1 s then 2 s, within 20 s in total; a longer requested wait fails at once. A node behind the read's
+ * `minContextSlot` (-32016) is asked again, up to 30 times. Internal to the easy API.
  */
 export async function rpcCall<T>(rpc: string, method: string, params: unknown[]): Promise<T> {
   const host = (() => { try { return new URL(rpc).host; } catch { return "rpc"; } })();
@@ -239,6 +240,7 @@ export async function rpcCall<T>(rpc: string, method: string, params: unknown[])
       }
       if (!res.ok) return fail("RPC", `${host} answered HTTP ${res.status}`, res.status === 429 || res.status >= 500 ? "later" : "never");
       body = await res.json();
+      if (body.error?.code === -32016 && attempt < 30) continue;
       break;
     } catch (e) {
       if (e instanceof MimirError) throw e;
@@ -248,12 +250,12 @@ export async function rpcCall<T>(rpc: string, method: string, params: unknown[])
   return body.result ?? fail("RPC", `${method}: ${body.error?.message ?? "no result"}`, "later");
 }
 
-export async function getMultipleAccounts(rpc: string, keys: readonly string[]): Promise<{ slot: bigint; accounts: (MimirAccount | null)[] }> {
+export async function getMultipleAccounts(rpc: string, keys: readonly string[], minContextSlot?: bigint): Promise<{ slot: bigint; accounts: (MimirAccount | null)[] }> {
   let slot = 0n;
   const accounts: (MimirAccount | null)[] = [];
   for (let i = 0; i < keys.length; i += 100) {
     const chunk = keys.slice(i, i + 100);
-    const result = await rpcCall<{ context: { slot: number }; value: RpcAccount[] }>(rpc, "getMultipleAccounts", [chunk, { encoding: "base64", commitment: "confirmed" }]);
+    const result = await rpcCall<{ context: { slot: number }; value: RpcAccount[] }>(rpc, "getMultipleAccounts", [chunk, { encoding: "base64", commitment: "confirmed", ...(minContextSlot ? { minContextSlot: Number(minContextSlot) } : {}) }]);
     if (BigInt(result.context.slot) > slot) slot = BigInt(result.context.slot);
     result.value.forEach((a, j) => accounts.push(a && { address: chunk[j]!, owner: a.owner, executable: a.executable, data: fromBase64(a.data[0]) }));
   }

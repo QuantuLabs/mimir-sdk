@@ -357,7 +357,7 @@ export class Mimir {
       if (args.dryRun) return await plan(args.payer ?? this.address ?? await freshPayer());
       if (args.skipSend) return await this.#server(args as CreateFeedArgs & SplitArgs, plan,
         (plan, i) => f.prepareStep(plan as Facade.FeedPlan, i),
-        async (feed, payer) => (await (await import("./create/token.js")).existingFeeds(args.mint, this.#txRpc)).some((e) => e.feed === feed && e.creator === payer));
+        async (feed, payer, slot) => (await (await import("./create/token.js")).existingFeeds(args.mint, this.#txRpc, slot)).some((e) => e.feed === feed && e.creator === payer));
       if (args.via === "session" || this.route === "session") return await this.#session("feed", args, owner!);
       const payer = this.#payer();
       return await this.#run(() => plan(payer), (p, opts) => f.createFeed(p as Facade.FeedPlan, opts), args.onStep, args.after ?? args.resume?.after);
@@ -387,7 +387,7 @@ export class Mimir {
       if (args.dryRun && args.via === "session") return await this.#preview("index", { ...args, components }) as never;
       if (args.dryRun) return await plan(args.payer ?? this.address ?? await freshPayer());
       if (args.skipSend) return await this.#server(args as IndexArgs & SplitArgs, plan, (p, i) => f.prepareComposite(p as Facade.CompositePlan, i),
-        (feed) => f.claimsFeed(f.facadeRpc(this.#txRpc), args.ticker, feed));
+        (feed, _payer, slot) => f.claimsFeed(f.facadeRpc(this.#txRpc), args.ticker, feed, slot));
       if (args.via === "session" || this.route === "session") return await this.#session("index", { ...args, components }, owner ?? this.#payer());
       const payer = this.#payer();
       return await this.#run(() => plan(payer), (p, opts) => f.createComposite(p as Facade.CompositePlan, opts), args.onStep, args.after ?? args.resume?.after);
@@ -481,7 +481,7 @@ export class Mimir {
 
   /** One server call of the split: send the signed step if given, then return the next unsigned step or `ready`. */
   async #server(args: SplitArgs & { onStep?: unknown }, plan: (payer: string) => Promise<Facade.FeedPlan | Facade.CompositePlan>,
-    prepare: (plan: Facade.FeedPlan | Facade.CompositePlan, index: number) => Promise<Facade.StepToSign>, bound: (feed: string, payer: string) => Promise<boolean>): Promise<ServerStep> {
+    prepare: (plan: Facade.FeedPlan | Facade.CompositePlan, index: number) => Promise<Facade.StepToSign>, bound: (feed: string, payer: string, slot: bigint) => Promise<boolean>): Promise<ServerStep> {
     const payer = args.payer ?? this.#noWallet("skipSend needs payer: the browser wallet's address");
     return (await import("./split.js")).serverStep({ args, payer, rpcUrl: this.#txRpc, ...(this.#wsUrl ? { wsUrl: this.#wsUrl } : {}), rebroadcastMs: this.#rpc ? 1_000 : 2_000, plan, prepare, bound, toUsdc: (p) => this.#toUsdc(p) }) as Promise<ServerStep>;
   }
