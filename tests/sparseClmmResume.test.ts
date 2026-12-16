@@ -7,7 +7,7 @@ import { decodeMimirBetaCaptureRpcAccount } from "../src/beta/rpc.js";
 import { deriveMimirBetaCaptureReadPlan, mimirBetaAllCaptureScanDescriptors } from "../src/beta/capture.js";
 import { SourceAdapterType } from "../src/constants.js";
 import type { Address } from "@solana/kit";
-import { decodeV1ClassicFeed } from "../src/v1/index.js";
+import { decodeV1ClassicFeed, prepareMimirV1ClassicRefresh } from "../src/v1/index.js";
 import { decodeSourceConfigHeader } from "../src/internal/nativeMonoRefreshCore.js";
 import { staticConnection } from "./helpers/staticConnection.js";
 
@@ -82,5 +82,30 @@ await assert.rejects(freshDynamicAccounts(frozen, drifted, true, at(fx.unixTimes
   const config = orca.readPlan.auxiliary.find((n) => n.role === "whirlpools-config")!.address;
   await assert.rejects(discoverOrca({ ...of.accounts, [config]: null }));
   await assert.rejects(freshDynamicAccounts(orca, rowsOf({ ...of.accounts, [config]: null }), true), /PLAN_STALE/);
+}
+// V1 refresh: an observation write between rediscovery and the cohort read is checked under the cohort Clock.
+{
+  const rf = JSON.parse(readFileSync(new URL("./fixtures/v1Refresh/sol_usdc_clmm.json", import.meta.url), "utf8"));
+  const OBS = "3Y695CuQ8AP4anbwAqiEBeQF9KxqHFr8piEwvw3UePnQ", POOL = "3ucNos4NbumPLZNWztqGHNFFgkHeRMBQAVemeeomsUxv";
+  const absent = { "9KnMQWpQ8bA7fydP4jsZN6s4waqA7GtA3Wt36zJuozav": null };
+  const obs = Buffer.from(rf.accounts[OBS].data, "base64"), clockData = Buffer.from(rf.accounts[CLOCK].data, "base64");
+  const row = (i: number) => 51 + i * 44, index = obs.readUInt16LE(17), next = (index + 1) % 100;
+  const t0 = clockData.readBigInt64LE(32), newest = BigInt(obs.readUInt32LE(row(index)));
+  const written = newest + 15n > t0 ? newest + 15n : t0 + 1n;
+  const later = Buffer.from(obs); later.writeUInt16LE(next, 17); later.writeUInt32LE(Number(written), row(next));
+  later.writeBigInt64LE(obs.readBigInt64LE(row(index) + 4) + BigInt(Buffer.from(rf.accounts[POOL].data, "base64").readInt32LE(269)) * (written - newest), row(next) + 4);
+  const laterClock = Buffer.from(clockData); laterClock.writeBigInt64LE(written + 1n, 32);
+  type Rpc = { _rpcRequest: (method: string, params: unknown[]) => Promise<unknown> };
+  const before = staticConnection(rf.slot, { ...rf.accounts, ...absent }) as unknown as Rpc;
+  const after = staticConnection(rf.slot, { ...rf.accounts, ...absent, [OBS]: { ...rf.accounts[OBS], data: later.toString("base64") },
+    [CLOCK]: { ...rf.accounts[CLOCK], data: laterClock.toString("base64") } }) as unknown as Rpc;
+  const connection = staticConnection(rf.slot, rf.accounts); let rediscovered = false;
+  (connection as unknown as Rpc)._rpcRequest = async (method, params) => {
+    const source = rediscovered ? after : before;
+    if ([params[0]].flat().includes(OBS)) rediscovered = true;
+    return source._rpcRequest(method, params);
+  };
+  const prepared = await prepareMimirV1ClassicRefresh(connection, rf.request.feed as Address, { programId: rf.programId as Address, cluster: rf.cluster });
+  assert.ok(prepared.instruction.accounts.length > 0);
 }
 console.log("sparse CLMM resume ok");

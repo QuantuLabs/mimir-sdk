@@ -61,6 +61,10 @@ async function chain(store: Map<Address, Acc>) {
   r.set(new TextEncoder().encode('MIMIRREG')); rv.setUint16(10, 128, true); r.fill(4, 16, 48); rv.setBigUint64(96, 3n, true);
   store.set(admin, { owner: programId, executable: false, data: a }); store.set(registry, { owner: programId, executable: false, data: r });
   store.set(cola, mint(6));
+  const clockId = 'SysvarC1ock11111111111111111111111111111111' as Address, clock = store.get(clockId)?.data.slice() ?? new Uint8Array(40);
+  if (!store.has(clockId)) new DataView(clock.buffer).setBigInt64(32, 20n, true);
+  new DataView(clock.buffer).setBigUint64(0, 9n, true);
+  store.set(clockId, { owner: 'Sysvar1111111111111111111111111111111111111' as Address, executable: false, data: clock });
   const info = (x: Address) => { const v = store.get(x); return v ? { owner: v.owner, executable: v.executable, lamports: 1n, rentEpoch: 0n,
     space: BigInt(v.data.length), data: [Buffer.from(v.data).toString('base64'), 'base64'] } : null; };
   const ctx = { context: { slot: 9n } };

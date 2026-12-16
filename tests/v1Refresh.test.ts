@@ -82,6 +82,8 @@ for (const name of names) {
           [admin, account({ ...f.accounts[admin], data: adminData.toString("base64") })],
           [registry, account({ ...v1RegistryAccount(fee, 8_000), owner: f.programId })],
         ]);
+        const clockId = "SysvarC1ock11111111111111111111111111111111", clock = Buffer.from(f.accounts[clockId].data, "base64");
+        clock.writeBigUInt64LE(BigInt(finalSlot), 0); replacements.set(clockId, account({ ...f.accounts[clockId], data: clock.toString("base64") }));
         response.result.context.slot = finalSlot;
         keys.forEach((key, i) => { if (replacements.has(key)) response.result.value[i] = replacements.get(key); });
       }

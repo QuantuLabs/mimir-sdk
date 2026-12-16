@@ -209,4 +209,16 @@ for (const family of ["raydium-amm-v4", "pumpswap"] as const) {
   for (const r of [undefined, [null]]) { const x = await desc(r); assert.equal(x.mode, 0); assert.equal(x.externalWidth, 4); }
   assert.equal((await desc(["native-bounded"])).mode, 2);
 }
+// Raydium CLMM with an absent tick array: the capture is checked under the creation read's Clock, not the discovery time.
+{
+  for (const x of fixture.fixtureAccounts) store.set(x.address, x);
+  withReadyNativeHistory(store, 9n);
+  const absent = pool.readPlan.auxiliary.find((x) => x.role === "tick-array-upper")!.address;
+  const kept = store.get(absent)!;
+  store.delete(absent);
+  const sparse = await prepareMimirV1ClassicCreation(rpc, { programId, payer: addr(50), ticker: "SOLX", baseMint: c.baseMint, quoteMint: c.quoteMint,
+    pools: [pool], policy, variant: "new" });
+  assert.ok(sparse.plan.instructions.at(-1)!.accounts.some((meta) => meta.address === absent));
+  store.set(absent, kept);
+}
 console.log("v1Definition ok");

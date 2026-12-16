@@ -6,7 +6,7 @@ import { betaError, MimirBetaSimulationError, mimirBetaSimulationFailure, type M
 import { deriveMimirBetaPda } from "../beta/abi.js";
 import { decodeMimirBetaAdminContext, decodeMimirBetaRegistryContext } from "../beta/context.js";
 import { withMimirBetaPoolBindingVariant } from "../beta/discovery.js";
-import { classicRowExternals, freshAdapterAccounts, mimirClassicNativeRowReadiness, mimirDlmmRouteableEdgeArrays, nativeTailed,
+import { classicRowExternals, freshAdapterAccounts, mimirAuthenticClockUnix, mimirClassicNativeRowReadiness, mimirDlmmRouteableEdgeArrays, nativeTailed,
   proveMimirBetaPreparationDrift } from "../beta/live.js";
 import { MIMIR_DEFAULT_MAX_REUSE_AGE_SLOTS, type MimirFusedClassicRequest } from "../beta/classicExecution.js";
 import type { MimirFusedDescriptor, MimirFusedRefreshRequest } from "../beta/compositeExecution.js";
@@ -393,17 +393,20 @@ async function mimirV1RowPlan(connection: Connection, rows: readonly MimirV1Plan
   const nativeTails = observations.map((key, i) => key ? [key, ...(pools[i]!.creation.adapterType === 3 ? [pins.dlmm[0], pins.dlmm[1]] : [])] : []);
   const externals = (adapterAccounts: Address[][]) => classicRowExternals(descriptors,
     { adapterAccounts, cpmmPins: [pins.cpmm[0], pins.cpmm[1]], generationCluster: cluster });
+  const dynamicCapture = pools.some((pool) => pool.creation.adapterType === 0 || pool.creation.adapterType === 1 || pool.creation.adapterType === 3);
   // Use the instruction vector builder itself for derived tail roles (including temporal/marker generation pins).
   const keys = [...new Set([...pools.flatMap((pool) => [pool.pool, ...pool.readPlan.allAddresses, ...(pool.creation.observationState ? [pool.creation.observationState] : [])]),
     ...edges.flat(), ...discovered.flatMap((d) => "stored" in d ? d.stored! : []), ...headerAccounts, ...externals(nativeTails).flat(),
-    ...(kinds.includes("dual") ? [CLOCK] : [])])];
+    ...(kinds.includes("dual") || dynamicCapture ? [CLOCK] : [])])];
   const cohort = async (keys: readonly Address[]) => {
     const read = await getMultipleAccountsInfoAndContextChunked(connection, keys.map((k) => new PublicKey(k)), { commitment });
     const accounts = new Map<Address, MimirBetaAccount | null>(keys.map((k, i) => {
       const x = read.value[i];
       return [k, x ? { address: k, owner: address(x.owner.toBase58()), executable: x.executable, lamports: BigInt(x.lamports), data: Uint8Array.from(x.data) } : null];
     }));
-    const built = externals(await Promise.all(pools.map(async (pool, i) => [...await freshAdapterAccounts(pool, accounts, true, undefined, true), ...nativeTails[i]!])));
+    const captureContext = dynamicCapture ? { observedSlot: BigInt(read.context.slot),
+      observedUnixTimestamp: mimirAuthenticClockUnix(accounts.get(CLOCK), BigInt(read.context.slot), "refresh capture Clock is not authentic") } : undefined;
+    const built = externals(await Promise.all(pools.map(async (pool, i) => [...await freshAdapterAccounts(pool, accounts, true, captureContext, true), ...nativeTails[i]!])));
     const neighbours = await Promise.all(kinds.map((kind, k) => kind ? dlmmNeighbours({ kind, pool: pools[k]!, vector: built[k]!, source: sources[live[k]!.i]!,
       accounts, observation: observations[k] ?? null, maxConfidenceBps: rows[live[k]!.i]!.maxConfidenceBps, row: live[k]!.i, cluster }) : { suffix: [] }));
     return { read, accounts, built, neighbours };

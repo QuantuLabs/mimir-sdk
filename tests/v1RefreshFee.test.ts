@@ -12,6 +12,7 @@ import { MIMIR_ERROR_NAMES, mimirProgramErrorUserMessage, parseMimirProgramError
 import { retryOfProgramCode } from "../src/easy/error.js";
 import { freshPriceFeeDrift } from "../src/create/facade.js";
 import { staticConnection, v1RegistryAccount } from "./helpers/staticConnection.js";
+import { clockAtSlot } from "./helpers/clockAtSlot.js";
 import { decodeMimirFusedClassicData } from "../src/beta/classicExecution.js";
 import * as C from "../src/v1/layout/common.js";
 import * as K from "../src/v1/layout/classic.js";
@@ -164,7 +165,7 @@ assert.equal(mimirV1CompositeRefreshFeeCap({ compositeRefreshFeeLamports: 20_000
     if (keys.includes(c.request.feed) && keys.includes(registry)) {
       const wire = (a: typeof finalFeed) => ({ data: [a.data, "base64"], owner: a.owner, executable: a.executable, lamports: a.lamports,
         rentEpoch: 0, space: Buffer.from(a.data, "base64").length });
-      response.result.context.slot = finalSlot;
+      response.result.context.slot = finalSlot; response.result.value = clockAtSlot(keys, response.result.value, finalSlot);
       response.result.value[keys.indexOf(c.request.feed)] = wire(finalFeed);
       response.result.value[keys.indexOf(registry)] = wire(finalRegistry as typeof finalFeed);
     }

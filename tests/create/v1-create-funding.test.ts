@@ -15,6 +15,7 @@ import { RENT_SYSVAR } from '../../src/create/helpers.js';
 import { USDC_QUOTE_MINT } from '../../src/create/helpers.js';
 import { makeBetaCaptureFixture } from '../fixtures/betaCaptureFixtures.js';
 import { firstPriceComposite, firstPriceFeed, gateOr } from './first-price-sim.js';
+import { clockAtSlot } from '../helpers/clockAtSlot.js';
 let next = 1;
 const rowVectors = async (rows: readonly { descriptor: { externalWidth: number } }[]) =>
     rows.map((r) => Array.from({ length: r.descriptor.externalWidth }, () => {
@@ -47,6 +48,9 @@ async function chain(store: Map<Address, Acc>, balance: bigint | null, archive =
   const rent = new Uint8Array(17), rentView = new DataView(rent.buffer);
   rentView.setBigUint64(0, 3_480n, true); rentView.setFloat64(8, 2, true);
   store.set(RENT_SYSVAR, { owner: addr(6), executable: false, data: rent });
+  const clock = new Uint8Array(40); new DataView(clock.buffer).setBigUint64(0, 1525n, true); new DataView(clock.buffer).setBigInt64(32, 20n, true);
+  const clockId = 'SysvarC1ock11111111111111111111111111111111' as Address;
+  if (!store.has(clockId)) store.set(clockId, { owner: 'Sysvar1111111111111111111111111111111111111' as Address, executable: false, data: clock });
   const [ata] = await V1.findMimirV1AssociatedTokenAddress(payer, cola);
   if (balance !== null) {
     const t = new Uint8Array(165), tv = new DataView(t.buffer);
@@ -297,6 +301,7 @@ it.each(['quoted', 'fallback', 'coherent'] as const)('independent reverse-frame:
       result.value[xs.indexOf(adminKey)]!.data = [Buffer.from(fresh ? newer : old).toString('base64'), 'base64'];
       trace.push({ read: reads, slot: slot.toString(), revision: fresh ? '2' : '1', minimum: config?.minContextSlot?.toString() ?? null });
     } else result.context = { slot: readBank };
+    result.value = clockAtSlot(xs, result.value, result.context.slot);
     return result;
   } }), getFeeForMessage: (message: string) => ({ send: async () => {
     expect(getCompiledTransactionMessageDecoder().decode(new Uint8Array(Buffer.from(message, 'base64'))).version).toBe(0);
@@ -329,7 +334,7 @@ it('independent direct root: funding context must not regress behind the pricing
   const rpc = { ...base, getMultipleAccounts: (xs: readonly Address[], config?: { minContextSlot?: bigint }) => ({ send: async () => {
     const result = await base.getMultipleAccounts(xs).send();
     const slot = xs.includes(adminKey) || xs.includes(cola) ? 1526n : 1525n;
-    result.context = { slot };
+    result.context = { slot }; result.value = clockAtSlot(xs, result.value, slot);
     trace.push({ addresses: xs.map(x => x === adminKey ? 'admin' : x === cola ? 'mint' : x === ata ? 'ata' : x === RENT_SYSVAR ? 'rent' : 'other'), slot: slot.toString(), minimum: config?.minContextSlot?.toString() ?? null });
     return result;
   } }) };
@@ -359,7 +364,8 @@ it('independent direct F2: known root bank must govern the activation fee reserv
   const rpc = { ...base, getSlot: () => ({ send: async () => older }),
     getLatestBlockhash: () => ({ send: async () => ({ ...await base.getLatestBlockhash().send(), context: { slot: current } }) }),
     getMultipleAccounts: (xs: readonly Address[], config?: { minContextSlot?: bigint }) => ({ send: async () => {
-      return { ...await base.getMultipleAccounts(xs).send(), context: { slot: current } };
+      const result = await base.getMultipleAccounts(xs).send();
+      return { ...result, value: clockAtSlot(xs, result.value, current), context: { slot: current } };
     } }), getFeeForMessage: () => ({ send: async () => ({ context: { slot: current }, value: 5000n }) }) };
   const input = { authority: payer, ticker: 'PAIR', quoteMint: USDC_QUOTE_MINT, displayName: '', policy: compositePolicy,
     creatorCollateralTokenAccount: ata, ...FULL_SOL,
@@ -421,7 +427,7 @@ it('APP-SOL-MAX-03 property: only one coherent frame can cross the funding bound
           } else if (xs.includes(RENT_SYSVAR)) slot = slots.rent!;
           else if (xs.length === 1 && xs[0] === ata) slot = slots.balance!;
           else if (xs.includes(cola)) slot = route === 'staged' && adminReads < 3 ? lastAdminSlot : slots.assets!;
-          response.context = { slot };
+          response.context = { slot }; response.value = clockAtSlot(xs, response.value, slot);
           // Return the chosen bank even below the requested floor: the adapter must fail closed.
           if (coherent) expect(config?.minContextSlot === undefined || config.minContextSlot <= slot).toBe(true);
           return response;
@@ -500,7 +506,8 @@ it.each(['direct', 'journey', 'mixed-pending'] as const)('F2 final-frame %s: bou
         const event = xs.includes(admin) ? (xs.includes(registry) && !xs.includes(feed0) ? 'child' : 'root') : xs.includes(cola) ? 'assets'
           : xs.includes(RENT_SYSVAR) ? 'rent' : xs.length === 1 && xs[0] === ata ? 'balance' : 'other';
         if (event === 'root') { seenAdmin = true; slotsAfterAdmin = 0; }
-        return { ...response, context: { slot: observe(event, config?.minContextSlot) } };
+        const slot = observe(event, config?.minContextSlot);
+        return { ...response, value: clockAtSlot(xs, response.value, slot), context: { slot } };
       } }),
       getLatestBlockhash: (config?: { minContextSlot?: bigint }) => ({ send: async () => ({
         ...await base.getLatestBlockhash().send(), context: { slot: observe('block', config?.minContextSlot) }
@@ -543,7 +550,10 @@ it.each(['same', 'decrease', 'increase'] as const)('FINAL atomic prefix frame: %
   const { ata, rpc: base } = await chain(store, 10_000n);
   let now = 1525n;
   const rpc = { ...base, getSlot: () => ({ send: async () => now }),
-    getMultipleAccounts: (xs: readonly Address[]) => ({ send: async () => ({ ...await base.getMultipleAccounts(xs).send(), context: { slot: now } }) }),
+    getMultipleAccounts: (xs: readonly Address[]) => ({ send: async () => {
+      const result = await base.getMultipleAccounts(xs).send();
+      return { ...result, value: clockAtSlot(xs, result.value, now), context: { slot: now } };
+    } }),
     getLatestBlockhash: () => ({ send: async () => ({ ...await base.getLatestBlockhash().send(), context: { slot: now } }) }),
     getFeeForMessage: () => ({ send: async () => ({ context: { slot: now }, value: 5000n }) }) };
   const args = { authority: payer, ticker: 'SOLX', baseMint: c.baseMint, quoteMint: c.quoteMint, pools: [pool],

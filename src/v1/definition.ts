@@ -282,7 +282,8 @@ export async function prepareMimirV1ClassicCreation(rpc: MimirBetaFinalizedRpc, 
   const orcaOracles = a.pools.map((pool) => pool.readPlan.auxiliary.find((node) => node.role === "orca-oracle")?.address);
   const nativeObservations = a.pools.map((pool, i) => recipes[i] !== "native-bounded" ? null
     : pool.creation.adapterType === 2 ? pool.creation.observationState! : tails[i]![0]!);
-  const clockRows = pointRows || orcaOracles.some(Boolean) || nativeObservations.some(Boolean);
+  const dynamicCapture = a.pools.some((pool) => pool.creation.adapterType === 0 || pool.creation.adapterType === 1 || pool.creation.adapterType === 3);
+  const clockRows = pointRows || orcaOracles.some(Boolean) || nativeObservations.some(Boolean) || dynamicCapture;
   const addresses = [...new Set([adminConfig, registry, a.baseMint, a.quoteMint, ...(clockRows ? [MIMIR_NATIVE_CLOCK_ADDRESS] : []), ...(a.solFeed ? [a.solFeed] : []),
     ...nativeObservations.filter((x): x is Address => x !== null),
     ...intervals.flatMap((r) => r ? mimirClassicIntervalPins(r, cluster) : []),
@@ -328,7 +329,7 @@ export async function prepareMimirV1ClassicCreation(rpc: MimirBetaFinalizedRpc, 
     return { ...pool, minLiquidityNative: 1n, minDepthTo50BpsNative: depth };
   }));
   const rows = a.rows ?? await Promise.all(pools.map(async (pool, i) => {
-    const live = await freshAdapterAccounts(pool, accounts, true);
+    const live = await freshAdapterAccounts(pool, accounts, true, dynamicCapture ? { observedSlot: read.slot, observedUnixTimestamp: nowUnix } : undefined);
     const point = temporalMode === "current-point" && (pool.creation.adapterType !== 3 || dlmmPoints[i]!)
       && mimirCurrentPointAdmitted(pool.creation.adapterType, pool.creation.adapterVersion);
     const interval = intervals[i] ? mimirClassicIntervalRow({ adapterType: pool.creation.adapterType, adapterVersion: pool.creation.adapterVersion,

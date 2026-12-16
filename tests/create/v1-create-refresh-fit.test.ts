@@ -16,6 +16,7 @@ import { UnpriceableFeedError } from '../../src/create/errors.js';
 import { MIMIR_BETA_SYSTEM_PROGRAM_ID as SYSTEM } from '../../src/beta/deployment.js';
 import { makeBetaCaptureFixture } from '../fixtures/betaCaptureFixtures.js';
 import { firstPriceFeed, freshFirstPrice, slotSamples } from './first-price-sim.js';
+import { clockAtSlot } from '../helpers/clockAtSlot.js';
 const { medianX64, readPoolPrices, USDC_QUOTE_MINT } = Helpers;
 
 const seen = { widths: [] as number[][], solRows: 1, fail: null as Error | null,
@@ -71,6 +72,9 @@ async function chain(store: Map<Address, Acc>) {
   r.set(new TextEncoder().encode('MIMIRREG')); rv.setUint16(10, 128, true); r.fill(4, 16, 48); rv.setBigUint64(96, 3n, true);
   store.set(admin, { owner: programId, executable: false, data: a }); store.set(registry, { owner: programId, executable: false, data: r });
   store.set(cola, mint(6));
+  const clock = new Uint8Array(40); new DataView(clock.buffer).setBigUint64(0, 9n, true); new DataView(clock.buffer).setBigInt64(32, 20n, true);
+  const clockId = 'SysvarC1ock11111111111111111111111111111111' as Address;
+  if (!store.has(clockId)) store.set(clockId, { owner: 'Sysvar1111111111111111111111111111111111111' as Address, executable: false, data: clock });
   const info = (x: Address) => { const v = store.get(x); return v ? { owner: v.owner, executable: v.executable, lamports: 1n, rentEpoch: 0n,
     space: BigInt(v.data.length), data: [Buffer.from(v.data).toString('base64'), 'base64'] } : null; };
   const ctx = { context: { slot: 9n } };
@@ -248,6 +252,7 @@ it('one SOL-funded preparation reuses validated refresh reads across preflight, 
     if (typeof method !== 'function' || key === 'sendTransaction') return method;
     return (...params: unknown[]) => ({ send: async () => {
       const result = await (Reflect.apply(method, target, params) as { send(): Promise<object> }).send();
+      if (key === 'getMultipleAccounts') (result as { value: unknown[] }).value = clockAtSlot(params[0] as string[], (result as { value: unknown[] }).value, 10n);
       return key === 'getSlot' ? 10n : { ...result, context: { slot: 10n } };
     } });
   } });
