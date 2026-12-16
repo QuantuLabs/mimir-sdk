@@ -155,6 +155,13 @@ reset(); sims = [null, { InstructionError: [2, { Custom: 50 }] }];
 plans = [plan([["g0", [1, 2], 10_000n]], [[3], 0n]), busyOnce as never, plan([["g0", [1, 2], 10_000n]], [[3], 0n])];
 const afterSend = await mimir.sendWithFreshPrice("IDX", []).then(() => null, (e: { code: unknown; retry: string; message: string }) => `${e.code}/${e.retry}/${/landed and were paid/.test(e.message)}`);
 assert.deepEqual([afterSend, sent, events.filter((e) => e === "build").length], ["15/now/true", ["g0"], 2]);
+// A rebuild refused with its own fields after a landed child keeps them and names the paid child.
+reset(); sims = [null, { InstructionError: [2, { Custom: 50 }] }];
+const inner = new Error("65 keys"), size = { keys: 65, bytes: null, maxKeys: 64, maxBytes: 1232 };
+plans = [plan([["g0", [1, 2], 10_000n]], [[3], 0n]), (async () => { throw new MimirError("TRANSACTION_TOO_LARGE", "the last transaction needs 65 accounts", "never", { cause: inner, components: ["F1"], size }); }) as never];
+const large = await mimir.sendWithFreshPrice("IDX", []).then(() => null, (e: InstanceType<typeof MimirError>) => e);
+assert.deepEqual([large?.code, large?.retry, large?.hint, large?.cause, large?.components, large?.size, large?.message, sent], ["TRANSACTION_TOO_LARGE", "never",
+  "Remove the component or pool the error names (components, pools), or pick pools on fewer accounts.", inner, ["F1"], size, "the last transaction needs 65 accounts; child refreshes g0 landed and were paid", ["g0"]]);
 
 console.log(JSON.stringify(out, null, 1));
 console.log("sendPath PoC: done");
