@@ -216,7 +216,9 @@ export class Mimir {
     const paid = () => landed.sigs.length ? `; child refreshes ${landed.sigs.join(", ")} landed and were paid` : "";
     let firstCustom: number | undefined;
     attempts: for (let attempt = 0; ; attempt++) {
-      const build = () => f.freshPriceTransaction(this.#txRpc, feeds, instructions, payer), t = await (landed.sigs.length ? build() : planAgainWhileBusy(build));
+      const build = () => f.freshPriceTransaction(this.#txRpc, feeds, instructions, payer);
+      const t = await (landed.sigs.length ? build().catch((error: unknown) => { const e = MimirError.from(error);
+        throw new MimirError(e.code, `${e.message}${paid()}`, e.retry, { name: e.name, hint: e.hint, cause: error }); }) : planAgainWhileBusy(build));
       // A group whose every feed landed within K of now (2 slots kept for the last transaction to land) is not sent again.
       const inK = landed.slot !== null && (await slotNow()) - landed.slot + 2n <= BigInt(t.childAgeSlots);
       if (!inK) Object.assign(landed, { feeds: new Set(), sigs: [], slot: null });

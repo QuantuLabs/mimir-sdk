@@ -222,6 +222,5 @@ for (const family of ["raydium-amm-v4", "pumpswap"] as const) {
     pools: [pool], policy, variant: "new" });
   assert.ok(sparse.plan.instructions.at(-1)!.accounts.some((meta) => meta.address === absent));
   store.set(absent, kept);
-  withReadyNativeHistory(store, 9n);
 }
 console.log("v1Definition ok");

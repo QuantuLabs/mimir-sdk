@@ -12,4 +12,6 @@ assert.deepEqual([lag.code, lag.retry], ['RPC', 'later']);
 const notReady = MimirError.from(Object.assign(new Error('CLASSIC_NATIVE_NOT_READY:row 0 native history not ready'), { code: 'CLASSIC_NATIVE_NOT_READY' }));
 assert.deepEqual([notReady.code, notReady.retry], ['CLASSIC_NATIVE_NOT_READY', 'later']);
 assert.equal(MimirError.from(Object.assign(new Error('x'), { code: 'CLASSIC_BOUNDED_WEIGHT_INSUFFICIENT' })).code, 'CLASSIC_BOUNDED_WEIGHT_INSUFFICIENT');
+const stale = MimirError.from(Object.assign(new Error('PREPARATION_STALE:source-drift between slot 1 and 2'), { code: 'PREPARATION_STALE', retryable: true }));
+assert.deepEqual([stale.code, stale.retry], ['PLAN_STALE', 'now']);
 console.log('MimirError light classifier: ok');

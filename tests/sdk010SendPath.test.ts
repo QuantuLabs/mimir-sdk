@@ -153,8 +153,8 @@ const rebuilt = await mimir.sendWithFreshPrice("IDX", []).then((r) => r.signatur
 assert.deepEqual([rebuilt, events.join(" ")], ["last", "build build sign sim reg submit:last"]);
 reset(); sims = [null, { InstructionError: [2, { Custom: 50 }] }];
 plans = [plan([["g0", [1, 2], 10_000n]], [[3], 0n]), busyOnce as never, plan([["g0", [1, 2], 10_000n]], [[3], 0n])];
-const afterSend = await mimir.sendWithFreshPrice("IDX", []).then(() => null, (e: { code: unknown; retry: string }) => `${e.code}/${e.retry}`);
-assert.deepEqual([afterSend, sent, events.filter((e) => e === "build").length], ["15/now", ["g0"], 2]);
+const afterSend = await mimir.sendWithFreshPrice("IDX", []).then(() => null, (e: { code: unknown; retry: string; message: string }) => `${e.code}/${e.retry}/${/landed and were paid/.test(e.message)}`);
+assert.deepEqual([afterSend, sent, events.filter((e) => e === "build").length], ["15/now/true", ["g0"], 2]);
 
 console.log(JSON.stringify(out, null, 1));
 console.log("sendPath PoC: done");
