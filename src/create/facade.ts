@@ -610,8 +610,8 @@ async function firstPriceStep(c: { rpc: Rpc; rpcUrl: string }, plan: { feed: str
  */
 export async function freshPriceTransaction(rpcUrl: string, feeds: string | readonly string[], instructions: readonly unknown[], payer: string) {
   const rpc = facadeRpc(rpcUrl);
-  const { withFreshPrice } = await import('../easy/refresh.js');
-  const own = instructions.map((ix) => (ix as { programId?: unknown }).programId ? kitOf(ix as never) : ix) as never[];
+  const { withFreshPrice, sdkInstruction } = await import('../easy/refresh.js');
+  const own = instructions.map((ix) => sdkInstruction(ix as never));
   const fresh = await withFreshPrice({ feeds, instructions: own, payer, rpc: rpcUrl, simulate: true }), ixs = fresh.instructions;
   const block = (await rpc.getLatestBlockhash({ commitment: 'confirmed' }).send()).value;
   const simulate = async (t: MimirBetaUnsignedTransaction) => {
@@ -653,8 +653,6 @@ export async function freshPriceFeeDrift(t: FreshPriceTx, registryAccount: { add
   }
   return null;
 }
-const kitOf = (ix: { programId: { toBase58(): string }; keys: { pubkey: { toBase58(): string }; isSigner: boolean; isWritable: boolean }[]; data: Uint8Array }) =>
-  ({ programAddress: ix.programId.toBase58() as Address, data: Uint8Array.from(ix.data), accounts: ix.keys.map((k) => ({ address: k.pubkey.toBase58() as Address, isSigner: k.isSigner, isWritable: k.isWritable })) });
 
 /** The only programs a creation step calls: Mimir, compute budget, system, SPL Token, Token-2022, associated token, Jupiter, Memo. */
 const STEP_PROGRAMS = new Set(["hBYrGHXVCQsnduDERkVnViCXNYawpHCvN5y3GsMiMiR", "ComputeBudget111111111111111111111111111111", "11111111111111111111111111111111",

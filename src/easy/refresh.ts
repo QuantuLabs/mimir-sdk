@@ -112,7 +112,7 @@ type FreshPrice<I> = { instructions: I[]; computeUnitLimit: number; contextSlot:
 /**
  * Your instructions behind a fresh Mimir price: one compute budget first, the refreshes, then your instructions with nothing in
  * between, so the consumer that follows the last refresh sees it at a fixed position. Your SetComputeUnitLimit is merged
- * (default 200,000 per instruction); your other compute-budget instructions move to the front. Takes SDK or web3.js
+ * (default 200,000 per instruction); your other compute-budget instructions move to the front. Takes SDK, `@solana/kit` or web3.js
  * `TransactionInstruction`s and returns the same type.
  */
 export async function withFreshPrice(args: FreshPriceArgs<MimirBetaInstruction>): Promise<FreshPrice<MimirBetaInstruction>>;
@@ -120,10 +120,8 @@ export async function withFreshPrice(args: FreshPriceArgs<TransactionInstruction
 export async function withFreshPrice(args: FreshPriceArgs<MimirBetaInstruction | TransactionInstruction>):
   Promise<FreshPrice<MimirBetaInstruction | TransactionInstruction>> {
   const web3 = args.instructions.some((ix) => "programId" in ix);
-  const own = args.instructions.map((ix): MimirBetaInstruction => ("programId" in ix ? {
-    programAddress: ix.programId.toBase58() as Address, data: Uint8Array.from(ix.data),
-    accounts: ix.keys.map((k) => ({ address: k.pubkey.toBase58() as Address, isSigner: k.isSigner, isWritable: k.isWritable })),
-  } : ix));
+  const kit = !web3 && args.instructions.some((ix) => !("programId" in ix) && (!ix.accounts || ix.accounts.some((a) => "role" in a)));
+  const own = args.instructions.map(sdkInstruction);
   const refresh = await refreshInstructions(args.feeds, { ...args, alongside: [buildMimirBetaComputeUnitLimitInstruction(MAX_COMPUTE_UNITS),
     ...own.filter((ix) => ix.programAddress !== MIMIR_BETA_COMPUTE_BUDGET_PROGRAM_ID || ix.data[0] !== 2)] });
   let out = mergeFreshPrice(refresh, own);
@@ -134,7 +132,16 @@ export async function withFreshPrice(args: FreshPriceArgs<MimirBetaInstruction |
     const computeUnitLimit = Math.min(MAX_COMPUTE_UNITS, sim.value.unitsConsumed + refresh.computeUnitLimit);
     out = { ...out, computeUnitLimit, instructions: [buildMimirBetaComputeUnitLimitInstruction(computeUnitLimit), ...out.instructions.slice(1)] };
   }
-  return web3 ? { ...out, instructions: out.instructions.map(toWeb3Instruction) } : out;
+  return web3 ? { ...out, instructions: out.instructions.map(toWeb3Instruction) }
+    : kit ? { ...out, instructions: out.instructions.map((ix) => ({ ...ix, accounts: ix.accounts.map((a) => ({ ...a, role: (a.isSigner ? 2 : 0) + (a.isWritable ? 1 : 0) })) })) } : out;
+}
+
+/** @internal An SDK instruction from a web3.js `TransactionInstruction` or a `@solana/kit` instruction (account `role`; `accounts` and `data` may be omitted). */
+export function sdkInstruction(ix: MimirBetaInstruction | TransactionInstruction): MimirBetaInstruction {
+  if ("programId" in ix) return { programAddress: ix.programId.toBase58() as Address, data: Uint8Array.from(ix.data),
+    accounts: ix.keys.map((k) => ({ address: k.pubkey.toBase58() as Address, isSigner: k.isSigner, isWritable: k.isWritable })) };
+  const accounts = (ix.accounts ?? []) as readonly (MimirBetaInstruction["accounts"][number] | { address: Address; role: number })[];
+  return { ...ix, data: ix.data ?? new Uint8Array(), accounts: accounts.map((a) => "role" in a ? { address: a.address, isSigner: a.role >= 2, isWritable: (a.role & 1) === 1 } : a) };
 }
 
 /** The pure part of `withFreshPrice`. */

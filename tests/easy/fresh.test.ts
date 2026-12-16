@@ -15,10 +15,11 @@ mock.module(refreshUrl.href, { namedExports: { ...refresh, prepareMimirV1Classic
 const { toWeb3Instruction, withFreshPrice } = await import("../../src/easy/index.js");
 const { buildMimirBetaComputeUnitLimitInstruction } = await import("../../src/beta/liveAbi.js");
 
-const sims: unknown[] = [];
+const sims: unknown[] = [], wires: string[] = [];
 globalThis.fetch = (async (_: unknown, init: { body: string }) => {
   const { method, params } = JSON.parse(init.body);
-  if (method === "simulateTransaction") { sims.push(params[1]); return new Response(JSON.stringify({ result: { context: { slot: fx.slot }, value: { err: null, logs: [], accounts: null, unitsConsumed: 100_000 } } })); }
+  if (method === "getLatestBlockhash") return new Response(JSON.stringify({ result: { context: { slot: fx.slot }, value: { blockhash: "11111111111111111111111111111111", lastValidBlockHeight: 9 } } }));
+  if (method === "simulateTransaction") { sims.push(params[1]); wires.push(params[0]); return new Response(JSON.stringify({ result: { context: { slot: fx.slot }, value: { err: null, logs: [], accounts: null, unitsConsumed: 100_000 } } })); }
   return new Response(JSON.stringify({ result: { context: { slot: fx.slot }, value: params[0].map((k: string) => ({ ...fx.accounts[k], data: [fx.accounts[k]!.data, "base64"] })) } }));
 }) as typeof fetch;
 const memo: MimirBetaInstruction = { programAddress: MEMO as MimirBetaInstruction["programAddress"], accounts: [], data: Uint8Array.of(1) };
@@ -39,3 +40,27 @@ const web3 = await withFreshPrice({ ...base, instructions: [toWeb3Instruction(me
 assert.ok(web3.instructions.every((ix) => ix instanceof TransactionInstruction));
 assert.deepEqual(web3.instructions, plain.instructions.map(toWeb3Instruction));
 console.log("easy fresh: ok");
+
+// A @solana/kit instruction (account `role`; `accounts` and `data` may be omitted): its writable non-payer account compiles writable in
+// withFreshPrice's simulation and in buildWithFreshPrice's transaction; withFreshPrice gives the instructions back with their roles.
+{
+  const { AccountRole } = await import("@solana/kit");
+  const { getTransactionDecoder } = await import("@solana/transactions");
+  const { getCompiledTransactionMessageDecoder } = await import("@solana/transaction-messages");
+  const TARGET = "So11111111111111111111111111111111111111112";
+  const kitIx = { programAddress: MEMO, accounts: [{ address: TARGET, role: AccountRole.WRITABLE }], data: Uint8Array.of(2) };
+  const writable = (wire: string) => {
+    const m = getCompiledTransactionMessageDecoder().decode(getTransactionDecoder().decode(Buffer.from(wire, "base64")).messageBytes) as unknown as { staticAccounts: string[]; header: { numSignerAccounts: number; numReadonlyNonSignerAccounts: number } };
+    const i = m.staticAccounts.indexOf(TARGET);
+    return i >= m.header.numSignerAccounts && i < m.staticAccounts.length - m.header.numReadonlyNonSignerAccounts;
+  };
+  wires.length = 0;
+  const fresh = await withFreshPrice({ ...base, instructions: [kitIx, { programAddress: MEMO }] as never, simulate: true }).catch((e: Error) => e);
+  const simulated = wires.length ? writable(wires[0]!) : null;
+  const back = fresh instanceof Error ? fresh.message : fresh.instructions.slice(-2).map((ix) => (ix as unknown as { accounts?: unknown[] }).accounts);
+  const { Mimir } = await import("../../src/mimir.js");
+  const step = await new Mimir({ rpc: "http://rpc" }).buildWithFreshPrice(SOL, [kitIx], { payer: PAYER });
+  assert.deepEqual([simulated, back, writable(step.transaction)],
+    [true, [[{ address: TARGET, isSigner: false, isWritable: true, role: AccountRole.WRITABLE }], []], true]);
+}
+console.log("easy fresh kit instructions: ok");
