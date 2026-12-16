@@ -16,4 +16,3 @@ export function rpcConnection(endpoint: string): Connection {
   }, READ_RETRY_BUDGET_MS);
   return new Connection(endpoint, { commitment: "confirmed", disableRetryOnRateLimit: true, fetch });
 }
-

@@ -5,7 +5,7 @@ import { getAddressEncoder, getAddressFromPublicKey, getProgramDerivedAddress, i
 import { MimirError, planAgainWhileBusy } from "../easy/error.js";
 import type { SessionArgs } from "../mimir.js";
 import { base64, fromBase64 } from "../beta/bytes.js";
-import { compileMimirBetaTransactionV1, partiallySignMimirBetaTransactionV1 } from "../beta/transactionV1.js";
+import { compileMimirBetaTransactionV1, MIMIR_BETA_TRANSACTION_V1_MIN_PRIORITY_FEE_LAMPORTS, partiallySignMimirBetaTransactionV1 } from "../beta/transactionV1.js";
 import { LIGHTHOUSE_ASSERTION_PROGRAM } from "../beta/callerPrefixIsolation.js";
 import type { MimirBetaUnsignedTransaction } from "../beta/review.js";
 import type { MimirBetaInstruction } from "../beta/types.js";
@@ -370,7 +370,7 @@ export async function previewSession(host: Pick<SessionHost, "rpcUrl" | "plan" |
   let lamports = 0n;
   if (owner) {
     const [[account], rent0] = await Promise.all([read(rpc, [owner]), readRentExemptLamports(rpc, 0n)]);
-    const available = (account?.lamports ?? 0n) - rent0 - 3n * FUND_FEE;
+    const available = (account?.lamports ?? 0n) - rent0 - 3n * FUND_FEE - MIMIR_BETA_TRANSACTION_V1_MIN_PRIORITY_FEE_LAMPORTS;
     lamports = available < ONE_SOL ? available : ONE_SOL;
   }
   const d = await sizeDeposit(host, rpc, { address, kind, args }, owner && lamports > 0n ? { simulation: { payer: owner, lamports } } : {});

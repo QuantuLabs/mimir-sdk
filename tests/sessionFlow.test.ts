@@ -1324,12 +1324,19 @@ console.log("sessionFlow ok");
 
 // Preview plans once; only start repeats with the exact deposit loan.
 reset();
+const { MIMIR_BETA_TRANSACTION_V1_MIN_PRIORITY_FEE_LAMPORTS: PRIORITY, compileMimirBetaTransactionV1: compileV1 } = await import("../src/beta/transactionV1.ts?real" as string) as typeof import("../src/beta/transactionV1.js");
+const signer = () => bs58.encode(globalThis.crypto.getRandomValues(new Uint8Array(32)));
+const threeSigners = await compileV1({ feePayer: OWNER as never, recentBlockhash: SYSTEM, lastValidBlockHeight: 0n,
+  instructions: [{ programAddress: SYSTEM as never, accounts: [OWNER, signer(), signer()].map((address) => ({ address: address as never, isSigner: true, isWritable: true })), data: new Uint8Array() }] });
+const simulationFee = BigInt(threeSigners.requiredSigners.length) * 5_000n + threeSigners.config.priorityFeeLamports!;
 for (const balance of [2_000_000_000n, 100_000_000n, 0n]) {
   s.chain.get(OWNER)!.lamports = balance;
   const base = host() as unknown as import("../src/session/run.js").SessionHost, extras: object[] = [];
   await previewSession({ ...base, plan: async (rec, extra) => { extras.push(extra); return base.plan(rec, extra); } }, 'feed', { mint: 'M' });
-  const available = balance - rent(0) - 15_000n;
+  const available = balance - rent(0) - 15_000n - PRIORITY;
   assert.deepEqual(extras, [available > 0n ? { simulation: { payer: OWNER, lamports: available < 1_000_000_000n ? available : 1_000_000_000n } } : {}]);
+  const loan = (extras[0] as { simulation?: { lamports: bigint } }).simulation?.lamports;
+  if (loan !== undefined) assert.ok(balance - loan - simulationFee >= rent(0), "the owner stays rent-exempt after lending and paying a three-signer simulation");
 }
 {
   const base = host() as unknown as import("../src/session/run.js").SessionHost, extras: object[] = [];
