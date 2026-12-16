@@ -781,6 +781,10 @@ test('an index plan through the real journey and gate: a conditioned component i
   // No verdict: a payer without SOL marks the plan; any other reason is a named warning only.
   index = () => ({ err: 'AccountNotFound' });
   const payerless = await plan();
+  for (const err of ['InsufficientFundsForFee', 'InvalidAccountForFee']) {
+    index = () => ({ err });
+    assert.equal((await plan()).unchecked, 'PAIR: its payer has no SOL to simulate it');
+  }
   index = () => ({ accounts: [null] });
   const blind = await plan();
   const warned = (p: { warnings: string[] }, why: string) => p.warnings.includes(`first price not checked before payment: PAIR: ${why}`);

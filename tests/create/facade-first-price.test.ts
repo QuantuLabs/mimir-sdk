@@ -77,7 +77,7 @@ for (fee of [0, 7]) {
 // program error is named in words and retried as its code says (15 StaleSourceActivity: now; 12 InvalidStatus: never), its numbers in `cause`.
 post = fresh;
 for (const [err, code, retry, words] of [['BlockhashNotFound', 'PLAN_STALE', 'now', null], ['AccountInUse', 'PLAN_STALE', 'now', null],
-  ['AccountNotFound', 'INSUFFICIENT_SOL', 'later', null], ['InsufficientFundsForFee', 'INSUFFICIENT_SOL', 'later', null],
+  ['AccountNotFound', 'INSUFFICIENT_SOL', 'later', null], ['InsufficientFundsForFee', 'INSUFFICIENT_SOL', 'later', null], ['InvalidAccountForFee', 'INSUFFICIENT_SOL', 'later', null],
   [{ InstructionError: [1, { Custom: 15 }] }, 'UNPRICEABLE', 'now', 'StaleSourceActivity'], [{ InstructionError: [1, { Custom: 12 }] }, 'UNPRICEABLE', 'never', 'InvalidStatus']] as const) {
   responses.simulateTransaction = { err, logs: [] };
   const refused = await prepareFeedStep(plan, 0).catch((e) => e);

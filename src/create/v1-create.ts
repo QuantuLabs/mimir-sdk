@@ -553,7 +553,7 @@ async function simulateFirstPrice(deps: V1CreationDependencies, ticker: string, 
       const why = mimirBetaSimulationFailure(value.err, value.logs, programOf(deps), tx.instructions), at = why.instructionIndex;
       if (at === null) {
         if (/BlockhashNotFound|AccountInUse/.test(json(value.err))) throw new MimirError('PLAN_STALE', `${ticker}: its first price could not be simulated now (${json(value.err)}). Nothing was sent.`, 'now', { cause: value.err });
-        return { unchecked: /AccountNotFound|InsufficientFundsForFee/.test(json(value.err)) ? PAYER_WITHOUT_SOL : `its simulation fails (${json(value.err)})` };
+        return { unchecked: /AccountNotFound|InsufficientFundsForFee|InvalidAccountForFee/.test(json(value.err)) ? PAYER_WITHOUT_SOL : `its simulation fails (${json(value.err)})` };
       }
       if (at < funding.length) return { unchecked: `${lender!.payer} cannot lend ${lender!.lamports} lamports to its simulation (${json(failed![1])})` };
       if (at < funding.length + pre.length) return { unchecked: `its COLA loan fails in simulation (${json(failed![1])})`, loan: true };

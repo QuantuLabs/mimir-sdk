@@ -548,7 +548,7 @@ async function prepareStepOnce(plan: FeedPlan, index: number): Promise<PreparedS
 function firstPriceFailure(ticker: string, children: boolean, tx: MimirBetaUnsignedTransaction, err: unknown, logs: unknown): MimirError {
   const raw = JSON.stringify(err, (_k, v) => typeof v === 'bigint' ? Number(v) : v), plain = JSON.parse(raw) as unknown;
   if (/BlockhashNotFound|AccountInUse/.test(raw)) return new MimirError('PLAN_STALE', `${ticker}: its first-price transaction could not be simulated now (${raw}); nothing was sent, call again`, 'now', { cause: plain });
-  if (/AccountNotFound|InsufficientFundsForFee/.test(raw)) return new MimirError('INSUFFICIENT_SOL', `${ticker} exists without a price yet: its payer has no SOL for its first price (${raw}). Fund it, then call again with after: error.signatures; nothing is bought or created again.`, 'later', { cause: plain });
+  if (/AccountNotFound|InsufficientFundsForFee|InvalidAccountForFee/.test(raw)) return new MimirError('INSUFFICIENT_SOL', `${ticker} exists without a price yet: its payer has no SOL for its first price (${raw}). Fund it, then call again with after: error.signatures; nothing is bought or created again.`, 'later', { cause: plain });
   const program = tx.instructions.at(-1)!.programAddress, why = mimirBetaSimulationFailure(plain, logs, program, tx.instructions);
   const ix = why.instructionIndex === null ? undefined : tx.instructions[why.instructionIndex], mimir = ix?.programAddress === program;
   const words = why.rejection ?? (why.customCode !== null && mimir ? MIMIR_ERROR_NAMES[why.customCode] : null) ?? why.errorKind ?? 'an error';

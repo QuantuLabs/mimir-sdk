@@ -453,6 +453,16 @@ it('an authority without SOL is simulated with the simulation payer paying its f
   expect(rpc.sendTransaction).not.toHaveBeenCalled();
 });
 
+it('every fee-payer preflight error asks for the owner-paid simulation', async () => {
+  const { rpc, args } = await shape('raydium-clmm', 1);
+  const d = await draftV1Classic({ deployment, rpc, ...reach } as never, args);
+  for (const err of ['AccountNotFound', 'InsufficientFundsForFee', 'InvalidAccountForFee']) {
+    (rpc as unknown as { simulateTransaction: unknown }).simulateTransaction = simulated({ err, logs: [] });
+    expect((await d.gate()).unchecked).toBe('FIT: its payer has no SOL to simulate it');
+  }
+  expect(rpc.sendTransaction).not.toHaveBeenCalled();
+});
+
 it('the live gap counts one pool per venue group, against the equal-weight median; the observed price sets the exponent', async () => {
   const p = (pool: string, family: string, depth = 1n) => ({ pool, family, minDepthTo50BpsNative: depth }) as never;
   const x64 = (v: number) => BigInt(Math.round(v * 1e6)) * (1n << 64n) / 1_000_000n;
