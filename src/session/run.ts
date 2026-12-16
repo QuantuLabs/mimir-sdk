@@ -149,7 +149,7 @@ function feedFactsOf(data: Uint8Array, feed: string) {
   try { const v = decodeV1ClassicFeed(data, feed as Address); return { creator: v.owner.creator as string | null, identityAsset: v.owner.identityAsset as string | null, priced: ((v.proof?.flags ?? 0) & K.PROOF_FLAG_VALID) !== 0, composite: false }; } catch { /* composite */ }
   try { const v = decodeV1CompositeFeed(data, feed as Address); return { creator: v.config.creator as string, identityAsset: v.owner.identityAsset as string | null, priced: false, composite: true }; } catch { return null; }
 }
-/** One account at `commitment`; with S, a finalized read fenced at S. Always strict evidence. */
+/** One account at `commitment`; with S, a read fenced at S. Always strict evidence. */
 async function account(rpc: Rpc, address: string, commitment: "confirmed" | "finalized", S?: bigint) {
   const read = rpc.getAccountInfo(address as Address, { commitment, encoding: "base64", ...(S !== undefined ? { minContextSlot: S } : {}) } as never).send();
   return evidence(S !== undefined ? await fenced(read, S) : (await read as { value?: unknown } | null)?.value);
@@ -584,7 +584,8 @@ async function continueSession(host: SessionHost, rec: SessionRecord, live: bool
       return refund(host, rpc, rec, e);
     }
   }
-  await transfer(host, rpc, rec);
+  const S = (created.signatures.at(-1) as { slot?: bigint } | undefined)?.slot;
+  await transfer(host, rpc, rec, S ? BigInt(S) : undefined);
   const returned = await cleanup(host, rpc, rec, { action: "transfer", finished: true });
   return { ...created, returnedLamports: returned.lamports, returned };
 }
@@ -658,8 +659,8 @@ async function refund(host: SessionHost, rpc: Rpc, rec: SessionRecord, cause: un
 }
 
 /** Step 5: 8004 register + pointer + tag 96 + Core TransferV1(→ owner), one TxV1 with a fresh asset key. */
-async function transfer(host: SessionHost, rpc: Rpc, rec: SessionRecord) {
-  const facts = await feedFacts(rpc, rec, host.rpcUrl, "confirmed");
+async function transfer(host: SessionHost, rpc: Rpc, rec: SessionRecord, S?: bigint) {
+  const facts = await feedFacts(rpc, rec, host.rpcUrl, "confirmed", S);
   if (!facts?.creatorIsSession) throw new MimirError("PENDING", "the session's feed is not readable yet", "later");
   const proven = async () => { if (!await finished(rpc, rec, host.rpcUrl)) throw new MimirError("PENDING", "the session's feed transfer is not finalized yet", "later"); };
   if (facts.attached) return proven();

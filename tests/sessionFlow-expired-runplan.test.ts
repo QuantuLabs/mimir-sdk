@@ -57,12 +57,13 @@ const prepare = (session: string) => async (p: { steps: { kind: string }[] }, in
   return { kind, index, transaction, review: { debitLamports: BigInt(data.debit), networkFeeLamports: 5_000n,
     ...(kind === "buy-cola" ? { cola: { inputLamports: 6_000_000n, minimumOutRaw: TARIFF } } : { firstPrice: true, maxRefreshFeeLamports: 0n }) } } as never;
 };
-let creates = 0;
+let creates = 0, last = 0n;
 /** The session's create as `Mimir` runs it: the real runPlan, its receipt's error thrown with its own code and retry. */
 const create = async (rec: { address: string }, plan: () => Promise<{ feed: string; ticker: string; steps: { kind: string }[] }>, sign: never, onStep: never, after: { kind: string }[]) => {
   creates++;
   const p = await plan();
   const r = await Real.runPlan({ ...p, feed: SOL_FEED, args: { payer: rec.address, rpc: "http://x" } } as never, prepare(rec.address), { sign, onStep, rebroadcastMs: 1, ...(after.length ? { after } : {}) } as never, ["createFeed", "planFeed"]);
+  last = r.signatures.at(-1)?.slot ?? 0n;
   if (r.state === "ready" && r.price) return { state: "ready", ticker: p.ticker, feed: p.feed, signatures: r.signatures, cost: { sol: "0", lamports: 0n } };
   const e = r.error!;
   if (r.state === "pending") throw new MimirError("PENDING", e.message, "later", { cause: e });
@@ -78,3 +79,19 @@ for (const kind of ["create+price", "buy-cola"]) {
     ["ready", 1, 2, ["buy-cola", "create+price", "transfer", "return"], false, 0], kind);
 }
 console.log("sessionFlow-expired-runplan ok");
+
+// runPlan saw the priced step finalized; the session reads through its own RPC, where a node 2 slots behind that step answers any read not
+// fenced past it, the feed missing or not priced yet: the transfer reads at the step's slot and the session ends ready and empty.
+for (const old of ["missing", "unpriced"] as const) {
+  reset(); await resetDials(); creates = 0; dropped.length = 0; drop = undefined; last = 0n;
+  const [behind, restore] = H.patchSend("getAccountInfo", (r, [k, cfg]) => k !== H.FEED || !last || BigInt(cfg?.minContextSlot ?? 0) > last - 2n ? r
+    : { context: { slot: last - 2n }, value: old === "missing" ? null : H.accountJson({ ...s.chain.get(H.FEED)!, data: H.feedData({ ...H.feedOf(s.chain.get(H.FEED)!.data), priced: false }) }) });
+  behind();
+  let session = "";
+  const run = await startSession(host({ create, onStep: async (e: { kind: string; to?: string }) => { if (e.kind === "fund" && e.to) session = e.to; } } as never), "feed", { mint: `behind-${old}` })
+    .then((x) => x, (e) => e);
+  restore();
+  assert.deepEqual([run.state ?? `${run.code}/${run.retry}: ${run.message}`, creates, s.landed, s.chain.has(session), tokensOf(session)],
+    ["ready", 1, ["buy-cola", "create+price", "transfer", "return"], false, 0], old);
+}
+console.log("sessionFlow transfer read at the slot of the priced step: ok");
