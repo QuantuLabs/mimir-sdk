@@ -1137,6 +1137,20 @@ await check("Finding 3: resume with large COLA jump refunds without mutating sto
   assert.equal((await store.get(S))?.colaCap, "6300000", "resume never overwrites colaCap");
   assert.equal(s.chain.has(S), false);
 });
+await check("a pre-sign simulation answering AccountInUse or BlockhashNotFound once is simulated again before any refund; lasting, the session refunds as before", async () => {
+  for (const err of ["AccountInUse", "BlockhashNotFound"]) {
+    await isolate(); reset();
+    let n = 1;
+    s.simPatch = (v: any) => v.accounts.length >= 3 && n-- > 0 ? { err, accounts: null } : v;
+    const r = await startSession(host(), "feed", { mint: "M" }).finally(() => { s.simPatch = undefined; });
+    assert.deepEqual([r.state, s.landed], ["ready", ["buy-cola", "create+price", "transfer", "return"]], err);
+  }
+  await isolate(); reset();
+  const from = s.events.length;
+  s.simPatch = (v: any) => v.accounts.length >= 3 && !s.events.slice(from).includes("return:prepared") ? { err: "AccountInUse", accounts: null } : v;
+  const e = await startSession(host(), "feed", { mint: "M" }).then(() => null, (x: MimirError) => x).finally(() => { s.simPatch = undefined; });
+  assert.deepEqual([e?.code, (e as any)?.cause?.code, s.landed], ["SESSION_REFUNDED", "REVIEW_CHANGED", ["return"]]);
+});
 assert.equal(failed, 0, `${failed} R2 checks failed`);
 
 // A plan without a first-price verdict (the session address holds no SOL yet) is made again for the session address, the owner's wallet

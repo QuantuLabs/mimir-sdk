@@ -124,7 +124,11 @@ async function guarded(rpc: Rpc, rec: SessionRecord, step: string, t: MimirBetaU
   const { wsol, cola } = await sessionAtas(rpc, rec.address);
   const head = [rec.address, wsol, cola, ...(o.asset && o.feed ? [o.asset.address, o.feed] : [])];
   const addresses = [...head, ...(o.extra ?? []).filter((a) => !head.includes(a))];
-  const [before, sim] = await Promise.all([read(rpc, addresses), simulate(rpc, t, addresses)]);
+  let [before, sim] = await Promise.all([read(rpc, addresses), simulate(rpc, t, addresses)]);
+  for (let attempt = 1; attempt < 3 && (sim.err === "AccountInUse" || sim.err === "BlockhashNotFound"); attempt++) {
+    await new Promise((r) => setTimeout(r, 500 * attempt));
+    [before, sim] = await Promise.all([read(rpc, addresses), simulate(rpc, t, addresses)]);
+  }
   if (sim.err !== null) throw Object.assign(new MimirError("REVIEW_CHANGED", `session guard refused ${step}: its simulation fails (${errJson(sim.err)}); nothing was signed`, "never"), { onChain: true });
   const after = sim.accounts, tokens = [token(wsol, after[1]!), token(cola, after[2]!)], tokensBefore = [token(wsol, before[1]!), token(cola, before[2]!)];
   if ([before[1], before[2], after[1], after[2]].some((a) => a && a.lamports > 0n && !token("", a))) refuse(step, "a present session token account is not decodable");
