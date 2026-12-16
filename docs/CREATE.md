@@ -33,7 +33,7 @@ Each pool is priced by a recipe:
 | `"default"` | The pool's current price. On PumpSwap and Raydium AMM v4, a one-pool feed uses the current point. Default everywhere else, Meteora DLMM included. |
 | `"current-point"` | The price at the pool's current point. |
 
-A default native recipe whose first price would not be fresh falls back to `"default"`, with a « reduced security » warning; a source that is only busy is tried again instead. A recipe you pass in `recipe` is used as given.
+A default native recipe whose first price would not be fresh falls back to `"default"`, with a « reduced security » warning; a source that is only busy is tried again instead, before anything is sent. A recipe you pass in `recipe` is used as given.
 
 A feed is **market grade**, the grade lending and perps markets look for, when it has two or more pools or one pool priced by its history or current point. `require: "market-grade"` refuses anything less with `NO_POOL`.
 
