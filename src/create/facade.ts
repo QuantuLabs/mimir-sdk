@@ -12,7 +12,7 @@ import { refreshInstructions } from '../easy/refresh.js';
 import { base64, fromBase64 } from '../beta/bytes.js';
 import { MimirBetaCollateralRequiredError, MimirBetaError, mimirBetaSimulationFailure } from '../beta/errors.js';
 import { MIMIR_ERROR_NAMES } from '../errorNames.js';
-import { HINTS, planAgainWhileBusy, retryOfProgramCode } from '../easy/error.js';
+import { HINTS, minContextSlotNotReached, planAgainWhileBusy, retryOfProgramCode } from '../easy/error.js';
 import { compileMimirBetaTransactionV1, admitMimirBetaWalletSignedTransactionV1, partiallySignMimirBetaTransactionV1 } from '../beta/transactionV1.js';
 import { createMimirBetaStageReceipt, type MimirBetaExpectedWrite, type MimirBetaPreparedStep, type MimirBetaUnsignedTransaction } from '../beta/review.js';
 import { buildMimirBetaComputeUnitLimitInstruction } from '../beta/liveAbi.js';
@@ -164,7 +164,7 @@ function monotonic(rpc: Rpc): Rpc {
           if (slot !== undefined) for (let l = 0; l <= level; l++) if (BigInt(slot) > seen[l]!) seen[l] = BigInt(slot);
           return result;
         } catch (e) {
-          if (attempt >= 30 || !/Minimum context slot has not been reached/.test(String((e as Error)?.message))) throw e;
+          if (attempt >= 30 || !minContextSlotNotReached(e)) throw e;
         }
       }
     } });
@@ -281,7 +281,7 @@ function recipesOf(pool: MimirBetaEligiblePool, poolCount: number): RecipeChoice
 
 /** A load-balanced RPC answers a node or a slot behind the frame: re-run from fresh reads, a bounded few times, no wait. */
 const lagging = (e: unknown) => e instanceof ReviewIntentChangedError && (e.refusal as { origin?: string } | undefined)?.origin === 'context-regression'
-  || /Minimum context slot has not been reached|context regressed|RPC_CONTEXT_MISMATCH|not authentic for the context slot/.test(String((e as Error)?.message ?? e));
+  || minContextSlotNotReached(e) || /context regressed|RPC_CONTEXT_MISMATCH|not authentic for the context slot/.test(String((e as Error)?.message ?? e));
 async function fresh<T>(run: () => Promise<T>, attempts = 6): Promise<T> {
   for (let i = 1; ; i++) {
     try { return await run(); } catch (e) { if (i >= attempts || !lagging(e)) throw e; }

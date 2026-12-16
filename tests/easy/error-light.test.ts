@@ -9,6 +9,13 @@ assert.equal(MimirError.from(failed('JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4
 // A load-balanced RPC a slot behind (-32016) is a transient RPC error.
 const lag = MimirError.from(new Error('failed to get info for accounts X: Minimum context slot has not been reached'));
 assert.deepEqual([lag.code, lag.retry], ['RPC', 'later']);
+// Kit's production builds keep a SolanaError's code and drop its words: -32016 and HTTP 429 or 503 stay transient.
+process.env.NODE_ENV = 'production';
+const kit = await import('@solana/kit');
+const behind = new kit.SolanaError(kit.SOLANA_ERROR__JSON_RPC__SERVER_ERROR_MIN_CONTEXT_SLOT_NOT_REACHED, { contextSlot: 1n });
+assert.match(behind.message, /^Solana error #-32016;/);
+for (const x of [behind, ...[429, 503].map((statusCode) => new kit.SolanaError(kit.SOLANA_ERROR__RPC__TRANSPORT_HTTP_ERROR, { headers: new Headers(), message: '', statusCode }))])
+  assert.deepEqual([MimirError.from(x).code, MimirError.from(x).retry], ['RPC', 'later']);
 const notReady = MimirError.from(Object.assign(new Error('CLASSIC_NATIVE_NOT_READY:row 0 native history not ready'), { code: 'CLASSIC_NATIVE_NOT_READY' }));
 assert.deepEqual([notReady.code, notReady.retry], ['CLASSIC_NATIVE_NOT_READY', 'later']);
 assert.equal(MimirError.from(Object.assign(new Error('x'), { code: 'CLASSIC_BOUNDED_WEIGHT_INSUFFICIENT' })).code, 'CLASSIC_BOUNDED_WEIGHT_INSUFFICIENT');

@@ -58,6 +58,16 @@ export const messageOf = (error: unknown): string => {
   if (typeof m === "string") return m;
   try { return JSON.stringify(m, (_k, v) => typeof v === "bigint" ? String(v) : v) ?? String(m); } catch { return String(m); }
 };
+/** @internal A node behind the requested `minContextSlot` (-32016), by its code first: Kit's production builds keep the code and drop the words. */
+export const minContextSlotNotReached = (error: unknown): boolean => {
+  const e = error as { code?: unknown; context?: { __code?: unknown } } | null;
+  return e?.code === -32016 || e?.context?.__code === -32016 || /-32016|minimum context slot has not been reached/i.test(messageOf(error));
+};
+/** @internal An RPC to ask again later: a node behind `minContextSlot`, or HTTP 429 or 5xx by Kit's transport status code. */
+export const rpcRetryLater = (error: unknown): boolean => {
+  const status = (error as { context?: { statusCode?: unknown } } | null)?.context?.statusCode;
+  return minContextSlotNotReached(error) || status === 429 || (typeof status === "number" && status >= 500) || /too many requests/i.test(messageOf(error));
+};
 /** @internal Simulation and send failures that are not program errors: a missing fee payer, an expired blockhash. */
 export const plainError = (error: unknown, message: string): MimirError | null => {
   if (/AccountNotFound/.test(message)) return new MimirError("INSUFFICIENT_SOL", "the fee payer has no SOL on this network (AccountNotFound)", "never",
@@ -133,7 +143,7 @@ let classify: Classify = (error, options) => {
   if ((error as { code?: unknown })?.code === "PLAN_STALE" || (error as { code?: unknown })?.code === "PREPARATION_STALE") return other("PLAN_STALE", "now");
   const typed = sdkCodeError(error) ?? plainError(error, message); if (typed) return typed;
   if ((error as Error)?.name === "TransactionExpiredBlockheightExceededError" || /block ?height exceeded/i.test(message)) return other("EXPIRED", "now");
-  if (/too many requests|minimum context slot has not been reached/i.test(message)) return other("RPC", "later");
+  if (rpcRetryLater(error)) return other("RPC", "later");
   const e = error as { logs?: unknown; context?: { logs?: unknown } } | null;
   const logs = [message, ...[e?.logs, e?.context?.logs].flat().filter((l): l is string => typeof l === "string")].join("\n");
   const custom = new RegExp(`Program ${options.program ?? MIMIR_MAINNET_PROGRAM} failed: custom program error: 0x([0-9a-f]+)`, "i").exec(logs);

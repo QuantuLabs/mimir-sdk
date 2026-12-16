@@ -4,7 +4,7 @@ import { mimirBetaCapturePoolCoreLayout, mimirBetaCaptureScanDescriptors } from 
 import { decodeMimirBetaCaptureRpcAccount, readMimirBetaAccountCohort, type MimirBetaFinalizedRpc } from '../beta/rpc.js';
 import { isMimirBetaCohortNotConverged } from '../chunkedAccounts.js';
 import { MimirBetaError } from '../beta/errors.js';
-import { MimirError } from '../easy/error.js';
+import { MimirError, minContextSlotNotReached } from '../easy/error.js';
 import { MIMIR_MAINNET_EVIDENCE_TTL_SLOTS, MIMIR_MAINNET_MAX_SCAN_RESULTS_PER_FAMILY } from './policy.js';
 import { venueLabel } from './helpers.js';
 import { excludedPoolStatus, RPC_READ_FAILED, type PoolStatus } from './pools.js';
@@ -71,7 +71,9 @@ export async function resolveEligiblePoolsSplit(rpc: Rpc, baseMint: Address, quo
     try { const out = await resolveEligiblePools(rpc, baseMint, quoteMint, chunk, local); found.push(...local); return out; } catch (e) {
       if (e instanceof MimirError) throw e;
       if (chunk.length === 1) {
-        const message = String((e as Error)?.message), rpcFailed = /Minimum context slot|context regressed|RPC_CONTEXT_MISMATCH|fetch failed|HTTP error|Too many requests|ECONN|ETIMEDOUT/i.test(message);
+        const message = String((e as Error)?.message), rpcFailed = minContextSlotNotReached(e) || e instanceof TypeError
+          || typeof (e as { context?: { statusCode?: unknown } })?.context?.statusCode === 'number'
+          || /context regressed|RPC_CONTEXT_MISMATCH|fetch failed|HTTP error|Too many requests|ECONN|ETIMEDOUT/i.test(message);
         found.push({ pool: chunk[0]!, venue: null, status: rpcFailed ? 'unavailable' : 'refused',
           reason: rpcFailed ? `${RPC_READ_FAILED} (${message})` : e instanceof MimirBetaError && e.code === 'NO_ELIGIBLE_POOLS' ? NOT_A_POOL : message.replace(/^[A-Z0-9_]+:/, '') });
         return [];

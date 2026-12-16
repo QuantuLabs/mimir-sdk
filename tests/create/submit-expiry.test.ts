@@ -95,5 +95,13 @@ assert.ok(hookAt === 0 && historyReads >= 2, 'B5 the wait still reaches the outc
   const outcome = (await submit(rpc, 'ws://127.0.0.1:1', new Uint8Array(100), '5'.repeat(88), 10n, undefined, 1_000)).outcome;
   assert.deepEqual([outcome, ticks, heights], ['confirmed', 4, 3], 'one finalized height read per expiry tick');
 }
+// Kit's production builds keep a SolanaError's code and drop its words: a node behind minContextSlot is still asked again at once.
+{
+  process.env.NODE_ENV = 'production';
+  let behind = 2;
+  globalThis.fetch = (async (_u: unknown, init: { body: string }) => { const id = JSON.parse(init.body).id;
+    return Response.json(behind-- > 0 ? { jsonrpc: '2.0', id, error: { code: -32016, message: 'Minimum context slot has not been reached' } } : { jsonrpc: '2.0', id, result: 7 }); }) as never;
+  assert.deepEqual([await facadeRpc('http://127.0.0.1:1').getBlockHeight().send(), behind], [7n, -1], 'production -32016 asked again');
+}
 console.log('submit expiry fence: ok');
 process.exit(0);

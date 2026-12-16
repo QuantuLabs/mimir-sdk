@@ -11,7 +11,7 @@ import { MIMIR_V1_NATIVE_MINT } from "../v1/composite.js";
 import { validateCompositePrefix } from "../v1/publication.js";
 import * as C from "../v1/layout/common.js";
 import * as K from "../v1/layout/classic.js";
-import { DEFAULT_RPC, HINTS, MimirError, messageOf, plainError, registerMimirErrorClassifier, retryOfProgramCode, sdkCodeError, type MimirErrorCode, type MimirRetry } from "./error.js";
+import { DEFAULT_RPC, HINTS, MimirError, messageOf, plainError, registerMimirErrorClassifier, retryOfProgramCode, rpcRetryLater, sdkCodeError, type MimirErrorCode, type MimirRetry } from "./error.js";
 
 /** Deployed Mimir programs. Devnet has no live Mimir deployment. */
 export const MIMIR_PROGRAM_IDS = Object.freeze({ mainnet: MIMIR_V1_MAINNET_PROGRAM_ID });
@@ -92,7 +92,7 @@ registerMimirErrorClassifier((error: unknown, options: { program?: string; instr
   if ((error as { code?: unknown })?.code === "PLAN_STALE" || (error as { code?: unknown })?.code === "PREPARATION_STALE") return other("PLAN_STALE", "now");
   const typed = sdkCodeError(error) ?? plainError(error, message); if (typed) return typed;
   if ((error as Error)?.name === "TransactionExpiredBlockheightExceededError" || /block ?height exceeded/i.test(message)) return other("EXPIRED", "now");
-  if (/too many requests|minimum context slot has not been reached/i.test(message)) return other("RPC", "later");
+  if (rpcRetryLater(error)) return other("RPC", "later");
   if (isMimirBetaCohortNotConverged(error)) return other("RPC", "now");
   const parsed = parseMimirProgramError(error, { programId: program });
   const named = parsed !== null && `${parsed.rawMessage}\n${parsed.logs.join("\n")}`.includes(program);

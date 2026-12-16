@@ -27,6 +27,7 @@ import { decodeV1ClassicFeed, decodeV1CompositeFeed } from "../v1/decoders.js";
 import { decodeMimirBetaSplMint, decodeMimirBetaSplTokenAccount } from "./context.js";
 import { assertMimirBetaCompositeFeeVaultBinding } from "./revenue.js";
 import { betaError, MimirBetaExpiryFinalizingError } from "./errors.js";
+import { minContextSlotNotReached } from "../easy/error.js";
 import { sealMimirBetaExpiredObservation } from "../internal/expiredObservationSeal.js";
 import { decodeMimirOneCharAllowance, deriveMimirOneCharAllowancePda } from "./oneChar.js";
 import { decodeMimir8004AgentAccount, decodeMimir8004DisplayNameMetadata } from "./identity8004.js";
@@ -1377,13 +1378,6 @@ async function observeReceiptChainWithExpiry(args: ReceiptChainArgs, commitment:
 }
 
 const MIMIR_BETA_EXPIRY_FINALITY_ATTEMPTS = 120;
-
-function minContextSlotNotReached(error: unknown): boolean {
-  if (!error || typeof error !== "object") return false;
-  const record = error as { code?: unknown; context?: { __code?: unknown } };
-  return record.code === -32016 || record.context?.__code === -32016 ||
-    (error instanceof Error && /-32016|minimum context slot has not been reached/i.test(error.message));
-}
 
 export async function observeMimirBetaReceipt(args: {
   readonly rpc: MimirBetaReconciliationRpc;
