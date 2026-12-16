@@ -49,7 +49,7 @@ const rowVectors = async (rows: readonly { descriptor: { externalWidth: number }
   return rows.map((r) => Array.from({ length: r.descriptor.externalWidth }, () => {
     const b = new Uint8Array(32); new DataView(b.buffer).setUint32(0, next++); b[31] = 9; return getAddressDecoder().decode(b); }));
 };
-const { classicLiveGap, draftV1Classic, liveGapRefusal, prepareV1SimpleFeed, toleranceLine } = await import('../../src/create/v1-create.js');
+const { classicLiveGap, draftV1Classic, liveGapRefusal, noPriceWords, prepareV1SimpleFeed, toleranceLine } = await import('../../src/create/v1-create.js');
 type V1ClassicRefreshReads = import('../../src/create/v1-create.js').V1ClassicRefreshReads;
 
 const addr = (byte: number): Address => getAddressDecoder().decode(Uint8Array.from({ length: 32 }, () => byte));
@@ -354,6 +354,28 @@ it('a split creation refuses where the fused first price would, before CREATE: e
   const unchecked = await d.gate().finally(() => { seen.tooLarge = null; });
   expect([unchecked.instruction, unchecked.rows, wires.length, unchecked.unchecked?.startsWith(`${name(args, 0)}: its CREATE fails in simulation ({"Custom":1})`)])
     .toEqual([undefined, undefined, 2, true]);
+});
+
+it('a Classic whose rows each price but do not publish together names the cross-row rule, else says so, never a warm-up', async () => {
+  const name = (args: unknown, i: number) => { const pool = (args as { pools: MimirBetaEligiblePool[] }).pools[i]!; return `FIT · ${Helpers.venueLabel(pool.family)} pool ${Helpers.shortAddress(pool.pool)}`; };
+  const { rpc, args } = await shape(['orca-whirlpool', 'raydium-clmm'], 2);
+  const d = await draftV1Classic({ deployment, rpc, ...reach } as never, args), r = rpc as unknown as { simulateTransaction: unknown }, wires: string[] = [];
+  // Not ready over both rows, each with a clean mainnet ring under the confidence limit.
+  const fused = new Uint8Array(Buffer.from((JSON.parse(readFileSync('tests/fixtures/v1Refresh/usdc_2src_clmm_orca.json', 'utf8')) as {
+    accounts: Record<string, { data: string }> }).accounts['F5uRtm4vmo9fZ9eLyv2AkE7mzKBh4YWSqzQnpfix24VN']!.data, 'base64')), v = new DataView(fused.buffer);
+  fused.set(getAddressEncoder().encode(d.v1.feed), 48);
+  for (const row of Decoders.decodeV1ClassicFeed(fused, d.v1.feed).rows) {
+    fused.set(HBYR_RING, row.ring.byteOffset); v.setUint16(row.ring.byteOffset + 104, 10, true); v.setUint16(row.ring.byteOffset + 376, 10, true);
+  }
+  fused[104] = 1; v.setBigUint64(116, 9n, true); v.setUint16(180, 256, true); fused[186] = 3;
+  expect(noPriceWords(fused, d.v1.feed)).toEqual({ words: "its pools price alone but not together within Mimir's limits", detail: 'status 1, conditions 256, conditioned rows 3' });
+  for (const [second, words] of [[1.05, `${name(args, 0)}: 2.43% from the pools' median · limit 2%`], [1.02, "FIT: its pools price alone but not together within Mimir's limits"]] as const) {
+    wires.length = 0;
+    r.simulateTransaction = answers([fused, firstPrice(d.v1.feed), firstPrice(d.v1.feed, { price: second })], wires);
+    await expect(d.gate()).rejects.toThrow(`${words}. Choose other pools. Nothing was sent.`);
+    expect(wires).toHaveLength(3);
+  }
+  expect(rpc.sendTransaction).not.toHaveBeenCalled();
 });
 
 /** A COLA account at `address` holding 10^15, owned by `owner`, a plain wallet unless `ownerAccount` says otherwise. */
