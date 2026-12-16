@@ -35,7 +35,7 @@ export type StepKind = Facade.StepKind;
 export type CreateEvent = (Facade.StepEvent | SessionEvent) & { session?: string };
 export type CreatedFeed = { state: "ready"; ticker: string; feed: string; price: Price;
   signatures: { kind: StepKind; signature: string; slot: bigint }[];
-  /** Sum of the debits reviewed in this call. Includes the separate first-price fee cap when present. Actual charges can be lower. */
+  /** Sum of the debits reviewed in this call. Includes the separate first-price fee cap when present. Actual charges can differ. */
   cost: { sol: string; lamports: bigint; maxRefreshFeeLamports?: bigint };
   /** Set when a listed pool is not used (« not used: », with its reason) or a native default fell back to spot (« reduced security »). */
   warnings?: string[];
