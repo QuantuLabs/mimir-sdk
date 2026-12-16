@@ -98,7 +98,7 @@ Feed creation and ownership, as the [Mimir App](https://app.mimirfeeds.io) uses 
 | Export | What it does |
 |---|---|
 | `createMimirBetaClient` | An injected client. You pass every deployment value: program ids and collection. |
-| its methods (`listPoolSources`, `searchSpotPools`, `prepareSimpleFeed`, `prepareCompositeFeed`, `inspectFeedOwnership`, …) | Return the next unsigned transaction, with a review of what it writes |
+| its methods (`listPoolSources`, `searchSpotPools`, `prepareSimpleFeed`, `prepareCompositeFeed`, `inspectFeedOwnership`, …) | The `prepare…` methods return the next unsigned transaction, with a review of what it writes; `listPoolSources`, `searchSpotPools` and `inspectFeedOwnership` read |
 | `prepareV1CompositeFeedJourney` | Create an index and any missing component feeds, each in its own step. The whole set is checked before the first paid step. |
 | `compileMimirBetaTransactionV1` | Compile instructions to a Transaction v1 message |
 | Instruction builders, account codecs, rent and error helpers | The parts the client uses |

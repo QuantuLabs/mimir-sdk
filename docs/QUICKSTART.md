@@ -162,7 +162,7 @@ const { instructions, computeUnitLimit } = await withFreshPrice({
 
 | Result | Meaning |
 |---|---|
-| `instructions` | Compute budget, the refreshes in order, then yours. SDK shape: `{ programAddress, accounts: [{ address, isSigner, isWritable }], data }` |
+| `instructions` | Compute budget, the refreshes in order, then yours, in the type you gave. SDK shape: `{ programAddress, accounts: [{ address, isSigner, isWritable }], data }`; from `@solana/kit` input each account also has its `role`. |
 | `computeUnitLimit` | The refreshes' units plus yours. Your own `SetComputeUnitLimit`, if any, is merged in. |
 
 With web3.js instructions:

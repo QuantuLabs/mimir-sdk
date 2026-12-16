@@ -89,7 +89,7 @@ const { signature, slot } = await mimir.sendWithFreshPrice("SOL", [yourInstructi
 
 - `sendWithFreshPrice` builds one Transaction V1, simulates it, has the wallet sign it, sends it and waits for `confirmed`. Several feeds: `sendWithFreshPrice(["SOL", "WIF"], [ix])` puts the refreshes in that order, then your instructions. Instructions can be `@solana/kit` or `@solana/web3.js`.
 - Wallet elsewhere (browser, server): `mimir.buildWithFreshPrice(feeds, ixs, { payer })` returns the unsigned transaction, `mimir.sign(step)` signs it where the wallet is, and you send the signed wire through your RPC.
-- Your own transaction: `mimir.withFreshPrice(feeds, ixs)` returns the instructions to put in it.
+- Your own transaction: `mimir.withFreshPrice(feeds, ixs)` returns the instructions to put in it. Both cover one transaction: for an index refresh that needs several, use `sendWithFreshPrice`.
 - A refresh that publishes pays the Mimir refresh fee set onchain, from the payer. The SDK signs the current fee as a maximum; if the fee rises before the transaction lands, the program refuses it and you rebuild it.
 - An index whose components have several pools refreshes those component feeds first. When they do not all fit in one transaction, `sendWithFreshPrice` has the wallet approve every transaction up front, sends the component refreshes, then yours within the index's window (64 slots for a new index). `withFreshPrice` and `buildWithFreshPrice` refuse that case.
 - An Orca feed's decimals are set by its creator: `getFeedInfo(feed).untrusted` (`/advanced`) flags an Orca feed, or an index with an Orca component, whose decimals differ from its mints'.
