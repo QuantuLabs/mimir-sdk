@@ -12,7 +12,7 @@ import { refreshInstructions } from '../easy/refresh.js';
 import { base64, fromBase64 } from '../beta/bytes.js';
 import { MimirBetaCollateralRequiredError, MimirBetaError, mimirBetaSimulationFailure } from '../beta/errors.js';
 import { MIMIR_ERROR_NAMES } from '../errorNames.js';
-import { HINTS, retryOfProgramCode } from '../easy/error.js';
+import { HINTS, planAgainWhileBusy, retryOfProgramCode } from '../easy/error.js';
 import { compileMimirBetaTransactionV1, admitMimirBetaWalletSignedTransactionV1, partiallySignMimirBetaTransactionV1 } from '../beta/transactionV1.js';
 import { createMimirBetaStageReceipt, type MimirBetaExpectedWrite, type MimirBetaPreparedStep, type MimirBetaUnsignedTransaction } from '../beta/review.js';
 import { buildMimirBetaComputeUnitLimitInstruction } from '../beta/liveAbi.js';
@@ -777,7 +777,7 @@ export async function runPlan<P extends RunnablePlan>(plan: P, prepare: (plan: P
   try {
     if (reused) signatures.push(reused);
     for (let i = reused ? 1 : 0; i < steps.length; i++) {
-      const step = await prepare({ ...plan, steps }, i);
+      const build = () => prepare({ ...plan, steps }, i), step = await (signatures.length ? build() : planAgainWhileBusy(build));
       if (step.kind === 'create' && steps[i]!.kind !== 'create') steps.splice(i, 1,
         ...creationSteps(step.review.debitLamports, step.remainingFirstPriceLamports ?? step.review.networkFeeLamports, false));
       if (step.kind === 'create+price' && steps[i + 1]?.kind === 'first-price') steps.splice(i, 2, { kind: step.kind, costLamports: step.review.debitLamports });

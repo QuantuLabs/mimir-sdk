@@ -25,13 +25,13 @@ let adapterType = 2;
 mock.module(new URL('../../src/create/discovery.ts', import.meta.url).href, { namedExports: {
   resolveEligiblePoolsSplit: async (_rpc: unknown, _mint: string, quoteMint: string) => [{ pool, family: adapterType === 2 ? 'raydium-cpmm' : 'meteora-dlmm', quoteMint,
     minDepthTo50BpsNative: quoteMint === SOL_MINT ? 200n * 10n ** 9n : 20_000n * 10n ** 6n, creation: { adapterType, adapterVersion: 0 } }] } });
-let late = false, busy = 0, ready = false;
+let late = false, busy = 0, ready = false, busyAt = 0;
 const attempts: string[] = [];
 mock.module(new URL('../../src/create/v1-create.ts', import.meta.url).href, { namedExports: { ...V1Create,
   prepareV1SimpleFeed: async (_deps: unknown, args: { recipes?: string[] }) => {
     attempts.push(args.recipes?.[0] ?? 'default');
     // As the first-price simulation refuses a refresh the program answers StaleSourceActivity (15): rebuild now.
-    if (args.recipes && busy > 0 && busy--) throw new UnpriceableFeedError('ABC: its first price fails (StaleSourceActivity). Choose other pools. Nothing was sent.', { retry: 'now', cause: 15 });
+    if (args.recipes && (busy > 0 && busy-- || attempts.length === busyAt)) throw new UnpriceableFeedError('ABC: its first price fails (StaleSourceActivity). Choose other pools. Nothing was sent.', { retry: 'now', cause: 15 });
     if (args.recipes && !ready && (!late || attempts.length > 1)) throw new MimirError(late ? 'UNPRICEABLE' : 'CLASSIC_NATIVE_NOT_READY', 'idle pool', 'later');
     throw new MimirBetaCollateralRequiredError({ feedId: payer, requiredAmountRaw: 1n, decimals: 0, accountMissing: false } as never);
   } } });
@@ -137,5 +137,19 @@ for (const input of inputs) {
   busy = 0; ready = false;
   const saved = withSignatures(e, [{ kind: 'buy-cola', signature: 'S', slot: '1' }]);
   assert.deepEqual([e.hint, saved.retry, saved.hint], [HINTS.now, 'now', new MimirError('UNPRICEABLE', e.message, 'now').hint]);
+}
+// The plan prices; the unsigned step's recheck answers busy (15, now) once. Before anything is sent it is asked again silently: the server
+// split returns the step to sign, the direct path reaches the wallet.
+{
+  adapterType = 2; late = false; ready = true;
+  attempts.length = 0; busyAt = 2;
+  const split = await mimir.createFeed({ ...args, pools: [pool] }).then((r) => [r.state, r.state === 'sign' && r.step.kind, attempts.length], (e: MimirError) => [e.code, e.retry, attempts.length]);
+  const { prepareFeed, createFeed } = await import('../../src/create/facade.js');
+  const plan = await prepareFeed({ payer, ticker: 'ABC', baseMint: mint, quote: 'USDC', pools: [pool] });
+  attempts.length = 0; busyAt = 1;
+  const direct = await createFeed(plan, { rpc: 'http://127.0.0.1:1', sign: async () => { throw new Error('at the wallet'); } })
+    .then((r) => [r.state, r.error?.code, r.error?.message, attempts.length]);
+  busyAt = 0; ready = false;
+  assert.deepEqual([split, direct], [['sign', 'buy-cola', 3], ['failed', 'UNKNOWN', 'at the wallet', 2]]);
 }
 console.log('auto spot keeps endpoints: ok');

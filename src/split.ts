@@ -1,5 +1,5 @@
 // The server half of `skipSend`, loaded only by a split call.
-import { MimirError } from "./easy/error.js";
+import { MimirError, planAgainWhileBusy } from "./easy/error.js";
 import type { Price as ChainPrice } from "./easy/price.js";
 import type { Price } from "./api/client.js";
 import type { CompositePlan, FeedPlan, StepToSign } from "./create/facade.js";
@@ -31,7 +31,7 @@ export async function serverStep({ args, payer, rpcUrl, wsUrl, rebroadcastMs, pl
   const reduced = (warnings: readonly string[] = []) => { const w = shownWarnings(warnings); return w.length ? { warnings: w } : {}; };
   const next = async (p: FeedPlan | CompositePlan): Promise<ServerStep> => {
     const child = (rs: readonly { kind: string }[]) => rs.filter((r) => r.kind === "child-price").length;
-    const i = skip(p) + Math.min(child(after), child(p.steps)), step = await prepare(p, i);
+    const i = skip(p) + Math.min(child(after), child(p.steps)), step = await (prior.length || after.length ? prepare(p, i) : planAgainWhileBusy(() => prepare(p, i)));
     const reviewed = args.resume?.state === "sign" && args.resume.step.feed === p.feed ? args.resume.warnings ?? [] : [];
     return { state: "sign", after, step: stepJson(step, { feed: p.feed, steps: p.steps.slice(i) }, after.length, payer), ...reduced([...reviewed, ...checkedWarnings(p.warnings, step.unchecked)]) };
   };

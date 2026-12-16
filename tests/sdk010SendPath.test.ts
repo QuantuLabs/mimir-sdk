@@ -143,5 +143,18 @@ await assert.rejects(solflare.sendWithFreshPrice("IDX", []), (e: { code: string;
   e.code === "PLAN_STALE" && e.message === "the payer would pay 148001 lamports, above the 148000 planned; it was not sent");
 assert.deepEqual(sent, []);
 
+// 12. The first build answers busy (Mimir 15, now) once: built again silently, then signed and sent. Once a child landed, a busy rebuild
+//     reaches the caller at once.
+const { MimirError } = await import("../src/easy/error.js");
+const busyOnce = async () => { throw new MimirError(15, "Mimir program error 15 (StaleSourceActivity)", "now"); };
+reset();
+plans = [busyOnce as never, plan([], [[1], 0n])];
+const rebuilt = await mimir.sendWithFreshPrice("IDX", []).then((r) => r.signature, (e: { code: unknown; retry: string }) => `${e.code}/${e.retry}`);
+assert.deepEqual([rebuilt, events.join(" ")], ["last", "build build sign sim reg submit:last"]);
+reset(); sims = [null, { InstructionError: [2, { Custom: 50 }] }];
+plans = [plan([["g0", [1, 2], 10_000n]], [[3], 0n]), busyOnce as never, plan([["g0", [1, 2], 10_000n]], [[3], 0n])];
+const afterSend = await mimir.sendWithFreshPrice("IDX", []).then(() => null, (e: { code: unknown; retry: string }) => `${e.code}/${e.retry}`);
+assert.deepEqual([afterSend, sent, events.filter((e) => e === "build").length], ["15/now", ["g0"], 2]);
+
 console.log(JSON.stringify(out, null, 1));
 console.log("sendPath PoC: done");
