@@ -5,6 +5,7 @@ import { mergeFreshPrice } from "../../src/easy/refresh.js";
 import { decodeV1ClassicFeed, decodeV1CompositeFeed } from "../../src/v1/decoders.js";
 import { decodeMimirTickerClaim } from "../../src/beta/codecs.js";
 import { buildMimirBetaComputeUnitLimitInstruction } from "../../src/beta/liveAbi.js";
+import { MimirBetaStalePreparationError } from "../../src/beta/errors.js";
 import { MIMIR_COND, predictMimirDegradedSnapshot } from "../../src/liveness.js";
 
 // Real hBYr mainnet accounts, captured read-only (tests/fixtures/hbyr/accounts.json).
@@ -90,7 +91,9 @@ assert.equal(MimirError.from(logless).code, "UNKNOWN", "a log-less custom error 
 assert.equal(MimirError.from(logless, { instructions: [{ programAddress: "x" }, { programAddress: HBYR }] }).name, "StaleSnapshot");
 assert.equal(MimirError.from(logless, { instructions: [{ programAddress: HBYR }, { programAddress: "x" }] }).code, "UNKNOWN");
 assert.deepEqual([MimirError.from(new Error("429 Too Many Requests: {}")), MimirError.from(new Error("Signature x has expired: block height exceeded.")),
-  MimirError.from(Object.assign(new Error("PLAN_STALE:moved"), { code: "PLAN_STALE" }))].map((e) => [e.code, e.retry]), [["RPC", "later"], ["EXPIRED", "now"], ["PLAN_STALE", "now"]]);
+  MimirError.from(Object.assign(new Error("PLAN_STALE:moved"), { code: "PLAN_STALE" })),
+  MimirError.from(new MimirBetaStalePreparationError({ reason: "source-drift", address: HBYR, observedSlot: 1n, currentSlot: 2n, observedUnixTimestamp: 1n, currentUnixTimestamp: 2n }))]
+  .map((e) => [e.code, e.retry]), [["RPC", "later"], ["EXPIRED", "now"], ["PLAN_STALE", "now"], ["PLAN_STALE", "now"]]);
 
 // withFreshPrice: one merged budget first, refresh, then the consumer with nothing in between.
 const ix = (tag: number) => ({ programAddress: "Consumer111111111111111111111111111111111111" as never, accounts: [], data: Uint8Array.of(tag) });

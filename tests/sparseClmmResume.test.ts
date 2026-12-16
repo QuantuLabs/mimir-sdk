@@ -8,6 +8,7 @@ import { deriveMimirBetaCaptureReadPlan, mimirBetaAllCaptureScanDescriptors } fr
 import { SourceAdapterType } from "../src/constants.js";
 import type { Address } from "@solana/kit";
 import { decodeV1ClassicFeed, prepareMimirV1ClassicRefresh } from "../src/v1/index.js";
+import { MimirError } from "../src/easy/index.js";
 import { decodeSourceConfigHeader } from "../src/internal/nativeMonoRefreshCore.js";
 import { staticConnection } from "./helpers/staticConnection.js";
 
@@ -94,18 +95,25 @@ await assert.rejects(freshDynamicAccounts(frozen, drifted, true, at(fx.unixTimes
   const written = newest + 15n > t0 ? newest + 15n : t0 + 1n;
   const later = Buffer.from(obs); later.writeUInt16LE(next, 17); later.writeUInt32LE(Number(written), row(next));
   later.writeBigInt64LE(obs.readBigInt64LE(row(index) + 4) + BigInt(Buffer.from(rf.accounts[POOL].data, "base64").readInt32LE(269)) * (written - newest), row(next) + 4);
-  const laterClock = Buffer.from(clockData); laterClock.writeBigInt64LE(written + 1n, 32);
+  const laterClock = Buffer.from(clockData); laterClock.writeBigUInt64LE(BigInt(rf.slot + 1), 0); laterClock.writeBigInt64LE(written + 1n, 32);
   type Rpc = { _rpcRequest: (method: string, params: unknown[]) => Promise<unknown> };
-  const before = staticConnection(rf.slot, { ...rf.accounts, ...absent }) as unknown as Rpc;
-  const after = staticConnection(rf.slot, { ...rf.accounts, ...absent, [OBS]: { ...rf.accounts[OBS], data: later.toString("base64") },
-    [CLOCK]: { ...rf.accounts[CLOCK], data: laterClock.toString("base64") } }) as unknown as Rpc;
-  const connection = staticConnection(rf.slot, rf.accounts); let rediscovered = false;
-  (connection as unknown as Rpc)._rpcRequest = async (method, params) => {
-    const source = rediscovered ? after : before;
-    if ([params[0]].flat().includes(OBS)) rediscovered = true;
-    return source._rpcRequest(method, params);
+  const refresh = (pool = rf.accounts[POOL]) => {
+    const before = staticConnection(rf.slot, { ...rf.accounts, ...absent }) as unknown as Rpc;
+    const after = staticConnection(rf.slot + 1, { ...rf.accounts, ...absent, [POOL]: pool, [OBS]: { ...rf.accounts[OBS], data: later.toString("base64") },
+      [CLOCK]: { ...rf.accounts[CLOCK], data: laterClock.toString("base64") } }) as unknown as Rpc;
+    const connection = staticConnection(rf.slot, rf.accounts); let rediscovered = false;
+    (connection as unknown as Rpc)._rpcRequest = async (method, params) => {
+      const source = rediscovered ? after : before;
+      if ([params[0]].flat().includes(OBS)) rediscovered = true;
+      return source._rpcRequest(method, params);
+    };
+    return prepareMimirV1ClassicRefresh(connection, rf.request.feed as Address, { programId: rf.programId as Address, cluster: rf.cluster });
   };
-  const prepared = await prepareMimirV1ClassicRefresh(connection, rf.request.feed as Address, { programId: rf.programId as Address, cluster: rf.cluster });
-  assert.ok(prepared.instruction.accounts.length > 0);
+  assert.ok((await refresh()).instruction.accounts.length > 0);
+  // The pool crossed a tick array between rediscovery and the cohort: a retryable stale preparation, rebuilt by the public API.
+  const moved = Buffer.from(rf.accounts[POOL].data, "base64"); moved.writeInt32LE(moved.readInt32LE(269) + 60 * moved.readUInt16LE(235), 269);
+  const drift = await refresh({ ...rf.accounts[POOL], data: moved.toString("base64") }).then(() => null, (e: unknown) => e);
+  assert.equal((drift as { code?: string })?.code, "PREPARATION_STALE");
+  assert.deepEqual([MimirError.from(drift).code, MimirError.from(drift).retry], ["PLAN_STALE", "now"]);
 }
 console.log("sparse CLMM resume ok");

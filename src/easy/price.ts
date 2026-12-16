@@ -89,7 +89,7 @@ registerMimirErrorClassifier((error: unknown, options: { program?: string; instr
   const program = options.program ?? MIMIR_V1_MAINNET_PROGRAM_ID;
   const message = messageOf(error);
   const other = (code: MimirErrorCode, retry: MimirRetry) => new MimirError(code, message, retry, { cause: error });
-  if ((error as { code?: unknown })?.code === "PLAN_STALE") return other("PLAN_STALE", "now");
+  if ((error as { code?: unknown })?.code === "PLAN_STALE" || (error as { code?: unknown })?.code === "PREPARATION_STALE") return other("PLAN_STALE", "now");
   const typed = sdkCodeError(error) ?? plainError(error, message); if (typed) return typed;
   if ((error as Error)?.name === "TransactionExpiredBlockheightExceededError" || /block ?height exceeded/i.test(message)) return other("EXPIRED", "now");
   if (/too many requests|minimum context slot has not been reached/i.test(message)) return other("RPC", "later");
