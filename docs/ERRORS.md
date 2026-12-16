@@ -33,7 +33,7 @@ The original error stays in `cause`.
 | `NO_WALLET` | A write without a wallet, or with a browser wallet not connected | never | Pass `wallet`, or connect it first |
 | `WALLET_UNSUPPORTED` | A wallet the SDK cannot use for this step | never | Use a [supported wallet](./CREATE.md#which-wallet-can-i-pass) |
 | `WALLET_REJECTED` | The wallet declined; nothing was sent for this step | now | Call again with `after: error.signatures` |
-| `REVIEW_CHANGED` | The wallet changed the transaction beyond the network fee and its own safety checks, or a session would select other pools than its dry run showed; nothing was sent | never | Approve the transaction as shown; for a session, review its new dry run |
+| `REVIEW_CHANGED` | The wallet changed the transaction beyond the network fee and its own safety checks, or a session would select other pools than the selection it holds (`sessionApproval.selection`, else its first check); nothing was sent | never | Approve the transaction as shown; for a session, review its new dry run |
 | `EXPIRED` | The approval took too long (about 25 s), or the blockhash expired | now; later for a session's deposit or refund | Call again with `after: error.signatures` |
 | `PENDING` | A step was sent and its outcome is unknown | later | Call again with `after: error.signatures`: the COLA bought is reused |
 | `NOT_FOUND`, `TICKER_NOT_FOUND` | Unknown feed or ticker, a mint that is not a token, or a pool that does not hold the mint | never | Check the ticker, address, mint or pools |

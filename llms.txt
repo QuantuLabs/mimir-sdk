@@ -3,7 +3,7 @@
 > TypeScript SDK (`@quantulabs/mimir-sdk`) for Mimir, a Solana oracle that computes token and index prices onchain from DEX pool accounts. One client: `new Mimir(options?)`. Mainnet program id: `hBYrGHXVCQsnduDERkVnViCXNYawpHCvN5y3GsMiMiR`. Public beta on mainnet.
 
 - Read: `price(tickerOrFeed)`, `prices(list)`, `watch(list, onPrice)`. With `{ rpc }` every read goes to your RPC; without it, to the free Mimir API.
-- Use a price in a transaction: `sendWithFreshPrice(feeds, instructions)`, `buildWithFreshPrice`, `withFreshPrice` put the refresh and your instruction in one Transaction v1.
+- Use a price in a transaction: `sendWithFreshPrice(feeds, instructions)`, `buildWithFreshPrice`, `withFreshPrice` put the refresh and your instruction in one Transaction v1; an index whose component refreshes need their own transactions goes through `sendWithFreshPrice`.
 - Create: `createFeed({ mint })`, `createIndex({ ticker, components })`; `dryRun: true` returns the plan and its cost.
 - Errors: `MimirError` with `code`, `hint` and `retry`.
 

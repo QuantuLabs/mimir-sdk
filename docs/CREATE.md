@@ -43,7 +43,7 @@ A Token-2022 token is priced from Raydium CLMM, Meteora DLMM and PumpSwap pools,
 
 ## Costs
 
-The fees are set onchain and read at each creation: a dry run shows the live amounts.
+The fees are set onchain and read at each creation: a dry run shows the live amounts. Your wallet may raise the network fee when it signs.
 
 - **Ticker:** COLA, burned. The amount depends on the ticker's length: 2 characters cost the most, then 3, then 4, then 5 to 12.
 - **Rent:** the feed account's rent stays in the feed. Its creator can reclaim rent above the minimum with `buildMimirV1ReclaimExcessRentInstruction` (`/v1`).
@@ -75,12 +75,12 @@ The fees are set onchain and read at each creation: a dry run shows the live amo
 | `require` | `"market-grade"` or `{ minScore }`: refuse a weaker set (`NO_POOL`) |
 | `variant` | `"new"`: create another feed for a token that already has one |
 | `via` | `"session"`: create through a session wallet ([below](#wallets-that-sign-only-legacy-transactions)) |
-| `onStep` | Awaited progress events. `prepared` means « approve step `index` of `of` in your wallet ». |
+| `onStep` | Awaited progress events. `prepared` means « approve step `index` of `of` in your wallet »; on the session route the session wallet signs its own steps. |
 | `after` | Resume an interrupted creation ([below](#resume-after-an-interruption)) |
 | `dryRun` | Return the plan and its cost; send nothing. Needs no wallet. |
 | `skipSend`, `payer`, `resume`, `signed` | [Server + browser](#server--browser-build-on-the-server-sign-in-the-browser) |
 
-The result is `{ state: "ready", ticker, feed, price, signatures, cost }`: `price` as in [Read a price](../README.md#read-a-price), `signatures` each step's `{ kind, signature, slot }`, and `cost` the sum of the debits you approved, `{ sol, lamports }`. `warnings` names the pools not used, a reduced security and a first price not checked before payment.
+The result is `{ state: "ready", ticker, feed, price, signatures, cost }`: `price` as in [Read a price](../README.md#read-a-price), `signatures` each step's `{ kind, signature, slot }`, and `cost` the sum of the debits the SDK reviewed, `{ sol, lamports }`; a wallet that raises the network fee pays that much more. `warnings` names the pools not used, a reduced security and a first price not checked before payment.
 
 Display name, image and categories are managed in the [Mimir App](https://app.mimirfeeds.io).
 
@@ -124,10 +124,12 @@ An index price's `slot` is the slot of its oldest component price, and its `vali
 A Wallet Standard wallet that signs only legacy transactions creates through a session wallet. The SDK switches to it on its own; `via: "session"` asks for it with a Wallet Standard wallet that signs both.
 
 1. The SDK makes a temporary session wallet and keeps its key in `sessionStore`: IndexedDB in a browser, or the store you pass to `new Mimir({ sessionStore })` (`memorySessionStore()` keeps it in memory).
-2. Your wallet approves one SOL transfer to it, at most 1 SOL. `createFeed({ mint, via: "session", dryRun: true })` returns the amount as `session.depositLamports`.
+2. Your wallet approves one SOL transfer to it, at most 1 SOL. `createFeed({ mint, via: "session", dryRun: true })` returns the amount as `session.depositLamports`. If the COLA price rises before the purchase, your wallet approves one more transfer for the difference; refusing it refunds the session.
 3. The session wallet buys the COLA, creates the feed and records its first price.
 4. It gives the feed an 8004 agent identity, a Metaplex Core asset, and sends that asset to your wallet: the feed is yours. `agentUri(feed)` sets the identity's link.
-5. It sends everything left back to your wallet: `returnedLamports`.
+5. It sends what is left back to your wallet: the SOL (`returnedLamports`) and the COLA, which it burns instead when your wallet has no COLA account and the amount is worth less than opening one.
+
+Pass the dry run back as `sessionApproval.selection`, with the `maxRefreshFeeLamports` and `reducedSecurity` you approved: the session creates its pools and recipes, and refuses another selection with `REVIEW_CHANGED` before the transfer. Without it, the session holds to its own first check.
 
 `mimir.resumeSessions()` finishes or refunds every interrupted session in the store; a refund needs no signature. `resumeSession(address)` does one.
 

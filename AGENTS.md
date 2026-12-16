@@ -74,7 +74,7 @@ Variants:
 
 ## Use a price in a transaction (onchain)
 
-- `sendWithFreshPrice(feeds, instructions)` builds one Transaction V1: compute budget, the refreshes, your instructions. It fits every feed, indexes included.
+- `sendWithFreshPrice(feeds, instructions)` builds one Transaction V1: compute budget, the refreshes, your instructions. It fits every feed, indexes included; an index whose component refreshes do not fit one transaction sends them first, every transaction approved up front.
 - Wallet elsewhere: `buildWithFreshPrice(feeds, ixs, { payer })`, `mimir.sign(step)`, then send the wire. Your own transaction: `withFreshPrice(feeds, ixs)` returns the instructions, SDK or `@solana/web3.js` `TransactionInstruction`s in the type you gave; `simulate: true` sets the compute limit from a simulation.
 - Keep the returned order, with your instruction right after the last refresh.
 - Pin `(p.feed, p.generation)` from `getPrice` (`/advanced`) in your program.
