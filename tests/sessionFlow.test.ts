@@ -466,7 +466,7 @@ await check("fix5 A: UNPRICEABLE after the buy waits for the pool, one prompt, t
   s.unpriceable = 0;
   assert.equal(out.state, "ready"); assert.equal(s.fundCalls - before, 1, "one prompt");
   assert.deepEqual(s.landed, ["buy-cola", "create+price", "transfer", "return"], "one buy");
-  const S = await sessionOf(); assert.deepEqual(seen.filter((x) => (x as Ev).state === "waiting"), [1, 2, 3].map((attempt) => ({ kind: "create+price", state: "waiting", reason: "unpriceable", attempt, session: S })));
+  const S = await sessionOf(); assert.deepEqual(seen.filter((x) => (x as Ev).state === "waiting"), [1, 2, 3].map((attempt) => ({ kind: "create+price", state: "waiting", reason: "unpriceable", attempt, session: S, feed: FEED })));
   assert.equal(s.chain.has(await sessionOf()), false);
 });
 await check("fix5 A+B: still UNPRICEABLE after 8 waits → refund, cause carried", async () => {
@@ -1221,7 +1221,7 @@ assert.equal(failed, 0, `${failed} R2 checks failed`);
   await assert.rejects(startSession(stepless(choosing([B, B])) as never, "feed", approved(previewA) as never), (e: MimirError) => e.code === "REVIEW_CHANGED");
   assert.equal(s.fundCalls - funds, 0);
   reset();
-  const previewB = await previewSession(choosing([A, B]) as never, "feed", { mint: "M" });
+  const previewB = await previewSession(choosing([B]) as never, "feed", { mint: "M" });
   assert.equal((await startSession(choosing([A, B]) as never, "feed", approved(previewB) as never)).state, "ready");
   reset(); funds = s.fundCalls;
   const moved = await startSession(choosing([A, A, B]) as never, "feed", approved(previewA) as never).catch((x) => x);
@@ -1321,3 +1321,29 @@ for (const times of [1, 99]) {
   for (const r of await store.list()) await store.delete(r.address);
 }
 console.log("sessionFlow ok");
+
+// Preview plans once; only start repeats with the exact deposit loan.
+reset();
+for (const balance of [2_000_000_000n, 100_000_000n, 0n]) {
+  s.chain.get(OWNER)!.lamports = balance;
+  const base = host() as unknown as import("../src/session/run.js").SessionHost, extras: object[] = [];
+  await previewSession({ ...base, plan: async (rec, extra) => { extras.push(extra); return base.plan(rec, extra); } }, 'feed', { mint: 'M' });
+  const available = balance - rent(0) - 15_000n;
+  assert.deepEqual(extras, [available > 0n ? { simulation: { payer: OWNER, lamports: available < 1_000_000_000n ? available : 1_000_000_000n } } : {}]);
+}
+{
+  const base = host() as unknown as import("../src/session/run.js").SessionHost, extras: object[] = [];
+  await previewSession({ ...base, wallet: undefined, plan: async (rec, extra) => { extras.push(extra); return base.plan(rec, extra); } }, 'feed', {});
+  assert.deepEqual(extras, [{}]);
+}
+reset();
+{
+  const base = host() as unknown as import("../src/session/run.js").SessionHost, extras: object[] = [];
+  let first: { kind: string; feed?: string; lamports?: bigint } | undefined;
+  await startSession({ ...base, plan: async (rec, extra) => { extras.push(extra); return { ...await base.plan(rec, extra), unchecked: 'simulation' in extra ? undefined : 'no simulation' }; },
+    onStep: e => { first ??= e; } }, 'feed', { mint: 'M' });
+  assert.deepEqual(extras[0], {});
+  assert.deepEqual(extras[1], { simulation: { payer: OWNER, lamports: first!.lamports } });
+  assert.equal(first!.kind, 'fund');
+  assert.equal(first!.feed, FEED);
+}

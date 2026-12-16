@@ -1,3 +1,5 @@
+import { rpcConnection } from "../easy/rpc-connection.js";
+import { limited, retryAfter, READ_RETRY_BUDGET_MS } from "../easy/rpc-retry.js";
 import { decodeMimirBetaAdminContext, decodeMimirBetaRegistryContext } from '../beta/context.js';
 import type { MimirBetaInstruction } from '../beta/types.js';
 import { createSolanaRpc, getAddressDecoder, getAddressEncoder, getAddressFromPublicKey, isAddress, type Address } from '@solana/kit';
@@ -12,7 +14,7 @@ import { refreshInstructions } from '../easy/refresh.js';
 import { base64, fromBase64 } from '../beta/bytes.js';
 import { MimirBetaCollateralRequiredError, MimirBetaError, mimirBetaSimulationFailure } from '../beta/errors.js';
 import { MIMIR_ERROR_NAMES } from '../errorNames.js';
-import { HINTS, minContextSlotNotReached, planAgainWhileBusy, retryOfProgramCode } from '../easy/error.js';
+import { HINTS, rpcHttpStatus, minContextSlotNotReached, planAgainWhileBusy, retryOfProgramCode } from '../easy/error.js';
 import { compileMimirBetaTransactionV1, admitMimirBetaWalletSignedTransactionV1, partiallySignMimirBetaTransactionV1 } from '../beta/transactionV1.js';
 import { createMimirBetaStageReceipt, type MimirBetaExpectedWrite, type MimirBetaPreparedStep, type MimirBetaUnsignedTransaction } from '../beta/review.js';
 import { buildMimirBetaComputeUnitLimitInstruction } from '../beta/liveAbi.js';
@@ -145,7 +147,7 @@ function monotonic(rpc: Rpc): Rpc {
   const seen = COMMITMENTS.map(() => 0n);
   return new Proxy(rpc, { get: (target, method: string) => {
     const raw = (target as unknown as Record<string, (...a: unknown[]) => { send(): Promise<unknown> }>)[method]!;
-    const call = (...a: unknown[]) => ({ send: () => limited(() => raw(...a).send()) });
+    const call = (...a: unknown[]) => ({ send: () => limited(() => raw(...a).send(), method === "sendTransaction" ? 20_000 : READ_RETRY_BUDGET_MS) });
     if (!FENCED.has(method)) return call;
     return (...args: unknown[]) => ({ send: async () => {
       for (let attempt = 1; ; attempt++) {
@@ -169,18 +171,6 @@ function monotonic(rpc: Rpc): Rpc {
       }
     } });
   } });
-}
-/** HTTP 429/503 retried twice, after Retry-After or 1 s then 2 s, within 20 s, like the price path. */
-async function limited<T>(send: () => Promise<T>): Promise<T> {
-  for (let attempt = 0, waited = 0; ; attempt++) {
-    try { return await send(); } catch (e) {
-      const status = (e as { context?: { statusCode?: number } })?.context?.statusCode ?? Number(/HTTP error \((\d+)\)/.exec(String((e as Error)?.message))?.[1]);
-      const delay = retryAfter(e) ?? 1_000 * 2 ** attempt;
-      if (attempt >= 2 || (status !== 429 && status !== 503) || waited + delay > 20_000) throw e;
-      await new Promise((r) => setTimeout(r, delay));
-      waited += delay;
-    }
-  }
 }
 type Context = { rpc: Rpc; rpcUrl: string; deps: V1CreationDependencies; base: Parameters<typeof prepareV1SimpleFeed>[1]; pools: MimirBetaEligiblePool[]; recipes: Recipe[];
   mix: PoolMix; autoWeights?: number[]; weights?: number[]; statuses: PoolStatus[];
@@ -210,9 +200,12 @@ function upperTickers<A extends Endpoints & { ticker: string; components?: Compo
     ...(Array.isArray(args.components) ? { components: args.components.map((c) => typeof c?.feed === 'string' && tickerCase.test(c.feed) ? { ...c, feed: c.feed.toUpperCase() } : c) } : {}) });
 }
 
-const rowVectorsOf = (rpcUrl: string): V1CreationDependencies['rowVectors'] => async (rows, memberships, opts) => {
-  const [{ Connection }, { mimirV1RowVectors }] = await Promise.all([import('@solana/web3.js'), import('../v1/refresh.js')]);
-  return mimirV1RowVectors(new Connection(rpcUrl, 'confirmed'), rows, memberships, opts);
+const rowVectorsOf = (rpcUrl: string): V1CreationDependencies['rowVectors'] => {
+  const connection = rpcConnection(rpcUrl);
+  return async (rows, memberships, opts) => {
+    const { mimirV1RowVectors } = await import('../v1/refresh.js');
+    return mimirV1RowVectors(connection, rows, memberships, opts);
+  };
 };
 
 /** The RPC alone, no pool discovery: the own-unpriced resume and its first price need nothing else. */
@@ -691,16 +684,10 @@ export async function admitSigned(transaction: MimirBetaUnsignedTransaction, pay
 
 /** RPC/transport failures (429, 5xx, network), never a program or review refusal. */
 function isTransportError(e: unknown): boolean {
-  const ctx = (e as { context?: { statusCode?: number } })?.context;
-  if (typeof ctx?.statusCode === 'number') return ctx.statusCode === 429 || ctx.statusCode >= 500;
+  const status = rpcHttpStatus(e);
+  if (status !== undefined) return status === 429 || (status >= 500 && status <= 599);
   return e instanceof TypeError || /fetch failed|ECONNRESET|ETIMEDOUT|ENOTFOUND|socket hang up|network|HTTP error \((429|5\d\d)\)/i.test(String((e as Error)?.message ?? e));
 }
-const retryAfter = (e: unknown) => {
-  const h = (e as { context?: { headers?: Headers | Record<string, string> } })?.context?.headers;
-  const v = h ? (typeof (h as Headers).get === 'function' ? (h as Headers).get('retry-after') : (h as Record<string, string>)['retry-after']) : null;
-  const n = Number(v);
-  return Number.isFinite(n) && n > 0 ? n * 1_000 : undefined;
-};
 /** A wait read that rides out 429/transport errors: undefined while backing off (exponential, or Retry-After), so the wait keeps going. */
 function backoff() {
   let until = 0, delay = 1_000;

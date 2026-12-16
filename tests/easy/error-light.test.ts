@@ -22,3 +22,15 @@ assert.equal(MimirError.from(Object.assign(new Error('x'), { code: 'CLASSIC_BOUN
 const stale = MimirError.from(Object.assign(new Error('PREPARATION_STALE:source-drift between slot 1 and 2'), { code: 'PREPARATION_STALE', retryable: true }));
 assert.deepEqual([stale.code, stale.retry], ['PLAN_STALE', 'now']);
 console.log('MimirError light classifier: ok');
+
+const httpCases = () => {
+  for (const message of ['429 : {}', '429 Too Many Requests: busy', '503 : busy', 'HTTP error (429)']) {
+    const e = MimirError.from(new Error(message));
+    assert.deepEqual([e.code, e.retry], ['RPC', 'later']);
+  }
+  assert.equal(MimirError.from(Object.assign(new Error('Simulation failed'), { logs: ['Program log: 429'] })).code, 'UNKNOWN');
+  assert.equal(MimirError.from(new Error('ordinary message contains 429')).code, 'UNKNOWN');
+};
+httpCases();
+await import('../../src/easy/price.js');
+httpCases();

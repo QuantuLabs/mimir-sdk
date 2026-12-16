@@ -32,7 +32,7 @@ export type SessionArgs = { via?: "session"; mediaSha?: string; agentUri?: (feed
 /** The session route's exact first deposit (§4) and its terms. */
 export type SessionPreview = { depositLamports: bigint; terms: { planLamports: bigint; tokenAccountRent: bigint; rentMin0: bigint; colaIn: bigint; firstTransfer: bigint } };
 export type StepKind = Facade.StepKind;
-export type CreateEvent = (Facade.StepEvent | SessionEvent) & { session?: string };
+export type CreateEvent = (Facade.StepEvent | SessionEvent) & { session?: string; feed?: string };
 export type CreatedFeed = { state: "ready"; ticker: string; feed: string; price: Price;
   signatures: { kind: StepKind; signature: string; slot: bigint }[];
   /** Sum of the debits reviewed in this call. Includes the separate first-price fee cap when present. Actual charges can differ. */

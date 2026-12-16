@@ -63,10 +63,17 @@ export const minContextSlotNotReached = (error: unknown): boolean => {
   const e = error as { code?: unknown; context?: { __code?: unknown } } | null;
   return e?.code === -32016 || e?.context?.__code === -32016 || /-32016|minimum context slot has not been reached/i.test(messageOf(error));
 };
+/** @internal HTTP transport status, never a number embedded in program logs. */
+export const rpcHttpStatus = (error: unknown): number | undefined => {
+  const status = (error as { context?: { statusCode?: unknown } } | null)?.context?.statusCode;
+  if (typeof status === "number") return status;
+  const match = /^(\d{3}) [^:\n]*:/.exec(messageOf(error)) ?? /^HTTP error \((\d{3})\)/.exec(messageOf(error));
+  return match ? Number(match[1]) : undefined;
+};
 /** @internal An RPC to ask again later: a node behind `minContextSlot`, or HTTP 429 or 5xx by Kit's transport status code. */
 export const rpcRetryLater = (error: unknown): boolean => {
-  const status = (error as { context?: { statusCode?: unknown } } | null)?.context?.statusCode;
-  return minContextSlotNotReached(error) || status === 429 || (typeof status === "number" && status >= 500) || /too many requests/i.test(messageOf(error));
+  const status = rpcHttpStatus(error);
+  return minContextSlotNotReached(error) || status === 429 || (typeof status === "number" && status >= 500 && status <= 599) || /too many requests/i.test(messageOf(error));
 };
 /** @internal Simulation and send failures that are not program errors: a missing fee payer, an expired blockhash. */
 export const plainError = (error: unknown, message: string): MimirError | null => {

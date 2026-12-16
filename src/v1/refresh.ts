@@ -1,3 +1,4 @@
+import { rpcRetryLater } from "../easy/error.js";
 import { Buffer } from "buffer";
 import { PublicKey, type Connection } from "@solana/web3.js";
 import { address, type Address } from "@solana/kit";
@@ -356,7 +357,7 @@ async function mimirV1RowPlan(connection: Connection, rows: readonly MimirV1Plan
       const pool = await rediscover(connection, profile, source, commitment, patch);
       return { pool, patch, unavailable: patch.size ? { reason: "venue-schema" as const } : null };
     } catch (error) {
-      if (isRateLimit(error)) throw error;
+      if (isRateLimit(error) || rpcRetryLater(error)) throw error;
       const unavailable = await venueUnavailable(connection, cluster, source, commitment);
       if (!unavailable) throw error;
       if (unavailable.reason === "venue-disabled") {

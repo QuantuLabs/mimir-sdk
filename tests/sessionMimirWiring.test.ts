@@ -20,6 +20,7 @@ mock.module(new URL("../src/create/facade.ts", import.meta.url).href, { namedExp
 mock.module(new URL("../src/session/run.ts", import.meta.url).href, { namedExports: {
   startSession: async (host: { create: (...a: unknown[]) => Promise<unknown> } & Record<string, unknown>, kind: string, args: unknown) => {
     hosts.push(host);
+    (host.onStep as ((e: object) => unknown) | undefined)?.({ kind: "fund", state: "prepared", feed: FEED });
     return host.create({ kind, args, address: "S" }, async () => ({ kind: "feed", feed: FEED, ticker: "WIF", steps: [] }), async () => new Uint8Array(), () => undefined, []);
   },
   previewSession: async (host: Record<string, unknown>, kind: string, args: Record<string, unknown>) => { hosts.push(host); return { kind, args, session: { depositLamports: 7n, terms: {} } }; },
@@ -72,3 +73,7 @@ const out = await confirmSignature({ wsUrl: WS, signature: "sig", commitment: "f
   getStatus: async () => (++polls > 2 ? { err: null, confirmationStatus: "finalized", slot: 5 } : null) as never, expired: async () => false });
 assert.equal(out, "confirmed", "WS failure → polling → confirmed");
 console.log("sessionMimirWiring ok");
+
+let fundFeed: string | undefined;
+await m.createFeed({ mint: MINT, pools: ['P1'], via: 'session', onStep: e => { if (e.kind === 'fund') fundFeed = e.feed; } }).catch(() => undefined);
+assert.equal(fundFeed, FEED);

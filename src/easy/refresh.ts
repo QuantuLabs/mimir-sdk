@@ -12,6 +12,8 @@ import { MODE_CHILD_SNAPSHOT } from "../v1/layout/common.js";
 import { SRC_OFFSET_POOL_OR_MARKET } from "../v1/layout/classic.js";
 import { decodePrice, DEFAULT_RPC, MimirError, MIMIR_PROGRAM_IDS, readFeeds, rpcCall, type MimirAccount, type MimirErrorCode, type Price, type PriceOptions } from "./price.js";
 
+import { rpcConnection } from "./rpc-connection.js";
+
 const MAX_COMPUTE_UNITS = 1_400_000;
 const DEFAULT_IX_COMPUTE_UNITS = 200_000;
 
@@ -60,7 +62,7 @@ const prepareRefresh = async (connection: Connection, program: string, account: 
 /** The in-tx refresh of one or several feeds (addresses or tickers), deduplicated, in the given order. Anyone can refresh. */
 export async function refreshInstructions(feeds: string | readonly string[], opts: RefreshOptions): Promise<MimirRefresh> {
   const read = await readFeeds(typeof feeds === "string" ? [feeds] : feeds, opts);
-  const connection = new Connection(read.rpc, "confirmed");
+  const connection = rpcConnection(read.rpc);
   // A mode-7 index reads its children's snapshots, refreshed before it. The given feeds keep their order in the last transaction, a child
   // given after its index just before that index; the other children go first.
   const children = [...new Set(read.accounts.flatMap(mode7Children))], listed = new Map(read.accounts.map((a) => [a.address, a]));
@@ -222,7 +224,7 @@ const postAccount = (sim: Simulation, address: string, i: number): MimirAccount 
 
 /** The feed account as its in-tx refresh would leave it now (simulated, never sent), with the simulation slot. Payer default: the creator. */
 export async function simulateRefreshedAccount(read: Read, account: MimirAccount, payer = creatorOf(account)): Promise<{ account: MimirAccount; slot: bigint }> {
-  const live = await prepareLive(new Connection(read.rpc, "confirmed"), read, account, payer);
+  const live = await prepareLive(rpcConnection(read.rpc), read, account, payer);
   const instructions = [buildMimirBetaComputeUnitLimitInstruction(Math.min(MAX_COMPUTE_UNITS, liveUnits(live))),
     ...(live.children ?? []).map((c) => c.refresh.instruction), live.refresh.instruction];
   const sim = await simulateTransaction(read, payer, instructions, [account.address]);
@@ -235,7 +237,7 @@ export async function simulateRefreshedAccount(read: Read, account: MimirAccount
  */
 export async function simulatePrice(feeds: string | readonly string[], opts: PriceOptions & { payer?: string } = {}): Promise<Price[]> {
   const read = await readFeeds(typeof feeds === "string" ? [feeds] : feeds, opts);
-  const connection = new Connection(read.rpc, "confirmed");
+  const connection = rpcConnection(read.rpc);
   return Promise.all(read.accounts.map(async (account) => {
     const payer = opts.payer ?? creatorOf(account);
     return (await simulateRefreshes(read, payer, [await prepareLive(connection, read, account, payer)]))[0]!;

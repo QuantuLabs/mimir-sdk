@@ -1,3 +1,4 @@
+import { READ_RETRY_BUDGET_MS } from "./rpc-retry.js";
 import type { Address } from "@solana/kit";
 import bs58 from "bs58";
 import { isMimirBetaCohortNotConverged } from "../chunkedAccounts.js";
@@ -209,7 +210,7 @@ type RpcAccount = { data: [string, string]; owner: string; executable: boolean }
 
 const fromBase64 = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 
-const RETRY_BUDGET_MS = 20_000;
+const RETRY_BUDGET_MS = READ_RETRY_BUDGET_MS;
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**

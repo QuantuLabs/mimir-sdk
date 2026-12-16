@@ -32,7 +32,7 @@ export type Returned = { lamports: bigint; colaRaw: bigint; burnedColaRaw: bigin
 /** What `Mimir` lends the session runner: planning and today's `#run`, with the session as payer. */
 export type SessionHost = {
   rpcUrl: string; wsUrl?: string; rebroadcastMs: number; unpriceableWaitMs?: number; fundOutageMs?: number; store: SessionStore; wallet?: MimirSigner; buildSwap?: Facade.FeedArgs["buildSwap"];
-  onStep?: (event: (Facade.StepEvent | SessionEvent) & { session?: string }) => unknown; agentUri?: (feed: string) => Promise<string>; mediaSha?: string;
+  onStep?: (event: (Facade.StepEvent | SessionEvent) & { session?: string; feed?: string }) => unknown; agentUri?: (feed: string) => Promise<string>; mediaSha?: string;
   plan(record: SessionRecord, extra: object): Promise<Plan>;
   create(record: SessionRecord, plan: () => Promise<Plan>, sign: Facade.SignStep, onStep: (event: Facade.StepEvent) => unknown, after: SessionRecord["after"]): Promise<Created>;
 };
@@ -297,10 +297,12 @@ async function startLocked(host: SessionHost, kind: "feed" | "index", args: Reco
   const address = await getAddressFromPublicKey(key.publicKey);
   if (isOffCurveAddress(owner as Address) || owner === address) throw new MimirError("INVALID_INPUT", "the owner must be a wallet address", "never");
   const rec: SessionRecord = { v: 1, address, key, owner, kind, args, colaCap: "0", firstTransfer: "0", fund: { lastValidBlockHeight: "0" }, after: [], createdAt: Date.now() };
+  const untagged = host;
   host = tagged(host, address);
   const out = await host.store.lock(address, async () => {
     const rpc = rpcOf(host);
     const d = await checkedDeposit(host, rpc, rec, owner);
+    host = tagged(untagged, address, d.plan.feed);
     const initial = approval(d.plan.maxRefreshFeeLamports ?? 0n, reducedSecurity(d.plan), d.plan.tariffColaRaw);
     rec.sessionApproval = { ...reviewed ? { ...reviewed, tariffColaRaw: reviewed.tariffColaRaw ?? initial.tariffColaRaw } : initial,
       selection: reviewed?.selection ?? selectionOf(d.first ?? d.plan) };
@@ -361,10 +363,17 @@ function sameSelection(rec: SessionRecord, plan: Plan) {
   if (changed.length) reviewChanged(`Since the selection shown, the plan selects ${changed.join(" and ")}${rec.fund.want ? "" : "; nothing was funded"
   }. Pass the pools and recipes to keep, or approve the new selection`);
 }
-/** The dry run of the session route: the plan and the exact first deposit for a fresh session address. Stores and signs nothing. */
+/** Sizes the deposit and checks the first price with the owner lending; the start checks the exact deposit again. */
 export async function previewSession(host: Pick<SessionHost, "rpcUrl" | "plan" | "buildSwap" | "wallet">, kind: "feed" | "index", args: Record<string, unknown>) {
   const address = bs58.encode(globalThis.crypto.getRandomValues(new Uint8Array(32)));
-  const d = await checkedDeposit(host, rpcOf(host), { address, kind, args }, host.wallet?.address() ?? undefined);
+  const rpc = rpcOf(host), owner = host.wallet?.address();
+  let lamports = 0n;
+  if (owner) {
+    const [[account], rent0] = await Promise.all([read(rpc, [owner]), readRentExemptLamports(rpc, 0n)]);
+    const available = (account?.lamports ?? 0n) - rent0 - 3n * FUND_FEE;
+    lamports = available < ONE_SOL ? available : ONE_SOL;
+  }
+  const d = await sizeDeposit(host, rpc, { address, kind, args }, owner && lamports > 0n ? { simulation: { payer: owner, lamports } } : {});
   return { ...d.plan, session: { depositLamports: d.lamports, terms: d.terms } };
 }
 
@@ -827,7 +836,7 @@ const refundOf = (rec: SessionRecord, x: { finished?: boolean }) => {
 const history = (o: SessionOutcome): SessionHistory =>
   ({ action: o.action, finished: o.finished === true, returnedLamports: BigInt(o.returnedLamports), ...(o.feed ? { feed: o.feed } : {}), ...(o.cause ? { cause: o.cause } : {}) });
 /** Every event of one session's run names it. */
-const tagged = (host: SessionHost, session: string): SessionHost => host.onStep ? { ...host, onStep: (e) => host.onStep!({ ...e, session }) } : host;
+const tagged = (host: SessionHost, session: string, feed?: string): SessionHost => host.onStep ? { ...host, onStep: (e) => host.onStep!({ ...e, session, ...(feed ? { feed } : {}) }) } : host;
 async function resumeOne(host: SessionHost, address: string): Promise<Resumed | undefined> {
   let who: Pick<Resumed, "owner" | "kind"> = {};
   const r = await host.store.lock(address, async (): Promise<Resumed> => {
