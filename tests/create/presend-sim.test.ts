@@ -87,3 +87,35 @@ console.log('latest check and reviewed history: ok');
   assert.deepEqual([await createdAndPriced(facadeRpc('http://127.0.0.1:1'), SOL_FEED, creator, BigInt(AT)), reads], [true, 2]);
 }
 console.log('read after the last step fenced at its slot: ok');
+
+// The same fence when the WebSocket answers first: every poll is null, the finalized notification gives the step's slot.
+{
+  const SOL_FEED = 'F5fXuWuVFwBF3eBVtFkxXS5PMY651uVQ1bL4W4mse5Qj', AT = 460_423_200;
+  const data = (JSON.parse(readFileSync('tests/fixtures/hbyr/accounts.json', 'utf8')) as { accounts: Record<string, { data: string }> }).accounts[SOL_FEED]!.data;
+  let reads = 0;
+  globalThis.WebSocket = class {
+    onopen: (() => void) | null = null; onmessage: ((e: { data: string }) => void) | null = null; onerror = null; onclose = null;
+    constructor() { setTimeout(() => this.onopen?.(), 0); }
+    send(raw: string) {
+      const { id } = JSON.parse(raw), say = (m: object) => this.onmessage?.({ data: JSON.stringify({ jsonrpc: '2.0', ...m }) });
+      setTimeout(() => { say({ id, result: 100 + id }); say({ method: 'signatureNotification', params: { subscription: 100 + id, result: { context: { slot: AT }, value: { err: null } } } }); }, 0);
+    }
+    close() {}
+  } as never;
+  globalThis.fetch = (async (_u: unknown, init: { body: string }) => {
+    const { id, method, params } = JSON.parse(init.body);
+    const reply = (result: unknown) => new Response(JSON.stringify({ jsonrpc: '2.0', id, result }), { headers: { 'content-type': 'application/json' } });
+    if (method === 'getAccountInfo') {
+      const behind = reads++ % 2 === 0, slot = behind ? AT - 2 : AT;
+      if ((params[1]?.minContextSlot ?? 0) > slot) return new Response(JSON.stringify({ jsonrpc: '2.0', id, error: { code: -32016, message: 'Minimum context slot has not been reached' } }), { headers: { 'content-type': 'application/json' } });
+      return reply({ context: { slot }, value: behind ? null : { lamports: 1, owner: 'hBYrGHXVCQsnduDERkVnViCXNYawpHCvN5y3GsMiMiR', executable: false, rentEpoch: 0, space: 1, data: [data, 'base64'] } });
+    }
+    return reply(method === 'getSignatureStatuses' ? { context: { slot: AT }, value: [null] }
+      : method === 'sendTransaction' ? 'sent' : method === 'getBlockHeight' ? 1 : method === 'getSlot' ? AT : { context: { slot: AT - 1 }, value: { err: null, logs: [] } });
+  }) as never;
+  const plan = { feed: SOL_FEED, ticker: 'IDX', args: { payer, rpc: 'http://127.0.0.1:1' }, steps: [{ kind: 'create+price', costLamports: 1n }], warnings: [] } as never;
+  const receipt = await runPlan(plan, async (_p, index) => ({ kind: 'create+price', index, review: { debitLamports: 0n } as never, transaction }),
+    { sign: await keyPairSigner(pair), rebroadcastMs: 60_000 }, ['createFeed', 'planFeed']);
+  assert.deepEqual([receipt.state, receipt.signatures[0]?.slot, receipt.price?.status], ['ready', BigInt(AT), 'fresh']);
+}
+console.log('read after a step confirmed over the WebSocket fenced at its slot: ok');

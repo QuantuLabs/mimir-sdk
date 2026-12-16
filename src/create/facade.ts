@@ -723,6 +723,7 @@ export async function submit(rpc: Rpc, wsUrl: string, signed: Uint8Array, signat
   const hook = await Promise.resolve().then(sent).then(() => undefined, (error: unknown) => ({ error }));
   let slot = 0n, fence = 0n;
   const outcome = await confirmSignature({ wsUrl, signature, commitment, rebroadcast: send, rebroadcastMs, timeoutMs: 120_000, pollMs: 1_000,
+    onConfirmedSlot: (at, level) => { if (commitment === 'confirmed' || level === 'finalized') slot = BigInt(at); },
     getStatus: async (s, history) => {
       const read = await patient(() => rpc.getSignatureStatuses([s as never], { searchTransactionHistory: !!history }).send()).catch(() => undefined);
       const got = statusOf(read);
