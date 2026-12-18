@@ -6,6 +6,7 @@
 
 - `recommend`: a USDC set whose depth is under the score's scale yields to a SOL set that costs more to move.
 - `createFeed` admits a wallet that raises a step's compute-unit limit, as Solflare does when it adds its guard; a lowered limit is still refused.
+- `createFeed` and `createIndex` check the first price with the DLMM neighbour bin arrays, so a SOL-quoted feed is no longer refused while SOL's price sits at a bin array edge.
 
 ## 0.9.4 - 2026-12-17
 

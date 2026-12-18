@@ -86,6 +86,7 @@ it('V1 Classic draft is the SDK CREATE_CLASSIC for a captured pool', async () =>
   if (!store.has(c.quoteMint)) store.set(c.quoteMint, mint(6));
   const rpc = await chain(store);
   const d = await draftV1Classic(deps(rpc), { authority: payer, ticker: 'SOLX', baseMint: c.baseMint, quoteMint: c.quoteMint, pools: [pool], policy } as never);
+  expect(vectorOpts.at(-1)?.dlmmOptionalNeighbours).toBe(undefined);
   const sdk = await V1.prepareMimirV1ClassicCreation(rpc as never, { programId, payer, ticker: 'SOLX', baseMint: c.baseMint, quoteMint: c.quoteMint,
     pools: [pool], policy: d.v1.policy, variant: 'new', cluster: 'localnet' });
   expect(d.core).toHaveLength(1);
@@ -804,7 +805,7 @@ it('an all-one-row index of two Orca children sharing their mints drafts', async
   const d = await draftV1Composite(deps(rpc), input as never);
   expect(d.mode7).toBe(false);
   await d.gate();
-  expect(vectorOpts.at(-1)?.dlmmOptionalNeighbours).toBe(false);
+  expect(vectorOpts.at(-1)?.dlmmOptionalNeighbours).toBe(undefined);
 });
 
 it('an index whose Orca child has the COLA mint as a mint drafts', async () => {

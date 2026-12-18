@@ -399,7 +399,7 @@ export async function draftV1Classic(deps: V1CreationDependencies, args: Prepare
 
 type V1Creation = Omit<Awaited<ReturnType<typeof prepareMimirV1ClassicCreation>>, 'row'>;
 
-/** The minimal first tag89 (no optional DLMM neighbours) must compile, and CREATE + that first refresh, simulated in one unsigned transaction, must publish a Fresh price. */
+/** The first tag89 must compile, and CREATE + that first refresh, simulated in one unsigned transaction, must publish a Fresh price. */
 async function assertV1ClassicRefreshFits(deps: V1CreationDependencies, args: PrepareSimpleFeedArgs,
   v1: Awaited<ReturnType<typeof prepareMimirV1ClassicCreation>>, solFeed: Address | undefined, coherence?: FundingFrame, reads?: V1ClassicRefreshReads) {
   const { instruction, rows, vectors } = await firstRefresh(deps, args.authority, v1, args.pools, solFeed, coherence, reads);
@@ -421,7 +421,7 @@ async function assertV1ClassicRefreshFits(deps: V1CreationDependencies, args: Pr
   }, { refresh: instruction });
 }
 
-/** The first tag89 of `v1` (no optional DLMM neighbours), from its definition and live vectors, and its row count (converter rows included). */
+/** The first tag89 of `v1`, from its definition and live vectors, and its row count (converter rows included). */
 async function firstRefresh(deps: V1CreationDependencies, authority: Address, v1: V1Creation, pools: PrepareSimpleFeedArgs['pools'],
   solFeed: Address | undefined, coherence?: FundingFrame, reads?: V1ClassicRefreshReads) {
   if (!deps.rowVectors) throw new Error('Price refresh is not available');
@@ -441,7 +441,7 @@ async function firstRefresh(deps: V1CreationDependencies, authority: Address, v1
     rows.map(({ descriptor, source }) => [descriptor, source]), memberships], (_key, value) => typeof value === 'bigint' ? value.toString() : value);
   let sourceAccounts = reads?.get(key);
   if (!sourceAccounts) {
-    sourceAccounts = await deps.rowVectors(rows as never, memberships as never, { dlmmOptionalNeighbours: false,
+    sourceAccounts = await deps.rowVectors(rows as never, memberships as never, {
       cluster: deps.deployment.cluster === 'mainnet-beta' ? 'mainnet' : deps.deployment.cluster, commitment: 'confirmed' });
     reads?.set(key, sourceAccounts);
   }
@@ -825,7 +825,7 @@ async function compositeFirstPriceGate(deps: V1CreationDependencies, args: Prepa
   if (!deps.rowVectors) throw new Error('Price refresh is not available');
   const rows = a.feeds.map((f) => f.rows[0]!), converterRows = a.converter?.rows ?? [];
   const vectors = await deps.rowVectors([...rows, ...converterRows] as never, [...a.feeds.map((f) => f.memberships[0]!), ...(a.converter?.memberships ?? [])] as never,
-    { ...(a.children.length ? {} : { dlmmOptionalNeighbours: false }), cluster: deps.deployment.cluster === 'mainnet-beta' ? 'mainnet' : deps.deployment.cluster, commitment: 'confirmed' });
+    { cluster: deps.deployment.cluster === 'mainnet-beta' ? 'mainnet' : deps.deployment.cluster, commitment: 'confirmed' });
   const parts: RefreshPart[] = [...a.feeds.map((f, i) => ({ feed: f.selfAddress, who: decodeV1Ticker(f.definition.ticker) ?? f.selfAddress, accounts: vectors[i]! })),
     ...a.children.map((c) => ({ feed: c.feed, who: decodeV1Ticker(c.decoded.definition.ticker) ?? c.feed, accounts: [c.feed] }))];
   const verdict = (f: ReturnType<typeof decodeV1ClassicFeed>, read: 'embedded' | 'snapshot' | 'converter') =>
