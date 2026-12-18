@@ -10,7 +10,8 @@ export function v1RegistryAccount(fee = 0, share = 0): StaticAccount & { owner: 
   return { data: Buffer.from(d).toString("base64"), owner: "", executable: false, lamports: 1_000_000 };
 }
 /** Fixture program ids whose registry PDA answers with a zero-fee registry when the fixture predates the fee upgrade. */
-const REGISTRIES = new Map(["hMuPDstPQEb5uaYc6d5N18Rz4srL1Bewc5fYibMimiR", "hBYrGHXVCQsnduDERkVnViCXNYawpHCvN5y3GsMiMiR"].map((program) =>
+const CLOSED_FIXTURE_PROGRAM = "hMuPDstPQEb5uaYc6d5N18Rz4srL1Bewc5fYibMimiR";
+const REGISTRIES = new Map([CLOSED_FIXTURE_PROGRAM, "hBYrGHXVCQsnduDERkVnViCXNYawpHCvN5y3GsMiMiR"].map((program) =>
   [PublicKey.findProgramAddressSync([Buffer.from("mimir_registry"), Buffer.from([0, 0])], new PublicKey(program))[0].toBase58(), program]));
 
 /** A web3 Connection answering getAccountInfo / getMultipleAccounts from a fixed account map at one slot (missing = null); `read` collects every key asked. */
