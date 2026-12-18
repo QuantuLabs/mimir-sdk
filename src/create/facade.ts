@@ -675,8 +675,9 @@ export async function admitSigned(transaction: MimirBetaUnsignedTransaction, pay
   const tokenAccounts = m.staticAccounts.slice(m.header.numSignerAccounts, m.staticAccounts.length - m.header.numReadonlyNonSignerAccounts);
   const admission = await admitMimirBetaWalletSignedTransactionV1({ transaction, walletAddress: payer as Address, walletSignedTransaction: signed, collateralTokenAccount: { tokenAccounts } })
     .catch((e) => fail('REVIEW_CHANGED', 'the wallet changed this transaction beyond the network fee; nothing was sent', e));
-  if (computeUnitLimitOf(admission.serializedMessage) !== transaction.config.computeUnitLimit) {
-    fail('REVIEW_CHANGED', 'the wallet changed the compute-unit limit; nothing was sent');
+  const signedLimit = computeUnitLimitOf(admission.serializedMessage);
+  if (signedLimit === null || signedLimit < transaction.config.computeUnitLimit) {
+    fail('REVIEW_CHANGED', 'the wallet lowered the compute-unit limit; nothing was sent');
   }
   const at = admission.serializedMessage.length;
   return { admission, signature: (await import('bs58')).default.encode(signed.subarray(at, at + 64)) };
