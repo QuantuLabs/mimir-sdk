@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.9.5 - 2026-12-18
+
+### Fixed
+
+- `recommend`: a USDC set whose depth is under the score's scale yields to a SOL set that costs more to move.
+
 ## 0.9.4 - 2026-12-17
 
 ### Added
@@ -8,7 +14,6 @@
 
 ### Fixed
 
-- `recommend`: a USDC set whose depth is under the score's scale yields to a SOL set that costs more to move.
 - An RPC node behind the requested slot, and HTTP 429 or 5xx answers, are recognized by their error code and map to `RPC`, retry `later`.
 - When a feed's pools each price alone but not together, `createFeed` names the program rule that refuses the set.
 - When that check names no rule, the refusal says only that the feed is not ready to publish.
