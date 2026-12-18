@@ -92,7 +92,7 @@ export function scoreRecipes(pools: readonly MimirBetaEligiblePool[], recipes: r
 
 /**
  * The pools a new feed should use, the same pick as the Mimir App: per quote the best-scoring set, USDC unless SOL scores at least 5
- * higher. `require` keeps only sets that are market-grade or reach `minScore`; `admit` keeps only the sets it accepts. Null when no set qualifies.
+ * higher, or costs more to move while the USDC set's depth is under the score's scale. `require` keeps only sets that are market-grade or reach `minScore`; `admit` keeps only the sets it accepts. Null when no set qualifies.
  */
 export function recommend(pools: readonly MimirBetaEligiblePool[], opts: Scoring & { single?: boolean; recipe?: Recipe | Recipe[];
   admit?: (pools: readonly MimirBetaEligiblePool[]) => boolean }): Recommendation | null {
@@ -116,7 +116,7 @@ export function recommend(pools: readonly MimirBetaEligiblePool[], opts: Scoring
     return null;
   };
   const usdc = pick(usdcMint), sol = pick(SOL_QUOTE_MINT);
-  const chosen = sol && (!usdc || sol.rank >= usdc.rank + 5) ? sol : usdc;
+  const chosen = sol && (!usdc || sol.rank >= usdc.rank + 5 || (usdc.score.factors.depth === 0 && sol.score.costToMove > usdc.score.costToMove)) ? sol : usdc;
   if (!chosen) return null;
   const choices = Object.fromEntries(chosen.pools.flatMap((pool, i) => {
     const choice = rowChoice(chosen.recipes[i]!);

@@ -26,6 +26,12 @@ const rule = (solPool: never) => {
 };
 const gaps = [1n, 10n, 150n, 10_000n, 1_000_000n].map((k) => rule(sol(10n ** 9n * k)));
 assert.ok(gaps.some((g) => g < 5) && gaps.some((g) => g >= 5), `both sides of the +5 rule exercised: ${gaps}`);
+{
+  const thin = (usdcDepth: bigint, lamports: bigint) => recommend([pool('U0', 'meteora-dlmm', USDC_MINT, usdcDepth, 3), pool('S0', 'raydium-amm-v4', SOL_MINT, lamports, 4)],
+    { usdcMint: USDC_MINT, solUsdcX64: SOL_X64, single: true })!.pools[0]!.pool;
+  assert.equal(thin(0n, 5n * 10n ** 8n), 'S0', 'a USDC pool with no depth yields to a deeper SOL pool at the same score');
+  assert.equal(thin(50n * 10n ** 6n, 10n ** 8n), 'U0', 'the deeper USDC pool keeps the pick');
+}
 assert.equal(recommend([sol(10n ** 12n)], { usdcMint: USDC_MINT }), null, 'SOL depth unknown without the SOL price');
 assert.equal(recommend([], { usdcMint: USDC_MINT }), null);
 assert.deepEqual(recommend([usdc], { usdcMint: USDC_MINT, require: 'market-grade' })?.choices, { U1: { recipe: 'native-bounded', routeable: false } }, 'a single CPMM pool, native-bounded by default, is market-grade');
