@@ -1,9 +1,18 @@
 # Changelog
 
-## 0.9.4 - 2026-12-16
+## 0.9.4 - 2026-12-17
+
+### Added
+
+- `depthTo50BpsEstimateNative` on Orca and Raydium CLMM pools: the estimated cost to move the price 0.5 %, in the quote token's native units. Scores and the automatic pool pick use it.
 
 ### Fixed
 
+- An RPC node behind the requested slot, and HTTP 429 or 5xx answers, are recognized by their error code and map to `RPC`, retry `later`.
+- When a feed's pools each price alone but not together, `createFeed` names the program rule that refuses the set.
+- When that check names no rule, the refusal says only that the feed is not ready to publish.
+- A read answered HTTP 429 or 503 is retried at most twice, after the RPC's `Retry-After` and within 65 s of waiting in total; a longer `Retry-After` fails at once. A session preview is planned once.
+- The session preview keeps the owner's account rent-exempt after the simulated priority fee.
 - On the session route, the first price is checked with the owner's SOL whatever fee-payer error the preflight returns, `InvalidAccountForFee` included.
 - Creating and refreshing a feed on Raydium CLMM, Orca or Meteora DLMM checks the pool's accounts under the current Clock, also when a tick or bin array was missing at discovery.
 - A preparation that went stale while it was built (`PREPARATION_STALE`) maps to `PLAN_STALE`, retry `now`, so `createFeed` and `sendWithFreshPrice` build it again from fresh reads.

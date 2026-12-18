@@ -68,6 +68,7 @@ import {
 import { decodeMimirClassicConfig, decodeMimirCompositeConfig, decodeMimirTickerClaim } from "./codecs.js";
 import { buildMimirBetaComputeUnitLimitInstruction, decodeMimirBetaLiveFeed, decodeMimirBetaLivePlan, decodeMimirBetaLiveSource } from "./liveAbi.js";
 import { MIMIR_NATIVE_CLOCK_ADDRESS, mimirExecutableGenerationPins } from "../internal/nativeMonoRefreshCore.js";
+import { withoutDepthEstimate } from "../internal/depthEstimate.js";
 import { mimirBetaCallerPrefixViolationV1 } from "./callerPrefixIsolation.js";
 import { compileMimirBetaTransactionV1 } from "./transactionV1.js";
 import { quoteTxV1Fee } from "../create/txv1-fee.js";
@@ -1919,7 +1920,7 @@ async function prepareMimirBetaSimpleFeedInternal(dependencies: CreationDependen
       { id: "classic:ready" as MimirBetaStepId, stage: "mimir-create" as const, signers: [args.authority], writes: [] }];
     const draftSteps = stepsFromIds(args.authority, ids);
     const draftPayload = { schema: "mimir-beta-draft", version: 1, kind: "classic", deployment: dependencies.deployment,
-      authority: args.authority, ticker: args.ticker, baseMint: args.baseMint, quoteMint: args.quoteMint, pools: draftPools,
+      authority: args.authority, ticker: args.ticker, baseMint: args.baseMint, quoteMint: args.quoteMint, pools: draftPools.map(withoutDepthEstimate),
       identity: args.identity, collateralTokenAccount: args.creatorCollateralTokenAccount, policy: args.policy,
       registry: { address: context.registry.address, stateHash: context.registry.stateHash, epoch: context.registry.registryEpoch },
       admin: { address: context.admin.address, stateHash: context.admin.stateHash, revision: context.admin.configRevision },
@@ -2753,7 +2754,7 @@ async function prepareMimirBetaCompositeFeedOnce(dependencies: CreationDependenc
     const assembly = inputAssemblyByIndex.get(index);
     if (!assembly) return component;
     const { variant: _variant, ...create } = component.createClassic!;
-    return { ...component, createClassic: { ...create, pool: assembly.selectedPools[0]!,
+    return { ...component, createClassic: { ...create, pool: withoutDepthEstimate(assembly.selectedPools[0]!),
       ...(assembly.resolvedVariant !== 0 ? { variant: assembly.resolvedVariant } : {}), ...(assembly.currentPoint ? { temporalMode: "current-point" as const } : {}) } };
   });
   const componentCommitments = args.components.map((component, index) => {

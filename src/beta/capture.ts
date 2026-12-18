@@ -57,6 +57,7 @@ import { MIMIR_COND } from "../liveness.js";
 import type { MimirBetaAccount, MimirBetaAdapterVersion, MimirBetaSourceFamily } from "./types.js";
 import { mimirOrcaV1Creation } from "../sourceAdapterVersion.js";
 import { canonicalAddress } from "../internal/canonicalAuthority.js";
+import { withoutDepthEstimate } from "../internal/depthEstimate.js";
 
 /** A Token-2022 policy refusal; a transfer fee above the cap keeps its typed reason for search. */
 function token2022Refusal(error: Token2022ClmmPolicyError, pool: Address): MimirBetaError {
@@ -238,6 +239,8 @@ export interface MimirBetaCaptureCandidate {
   readonly observationState: Address | null;
   readonly minLiquidityNative: bigint;
   readonly minDepthTo50BpsNative: bigint;
+  /** CLMM pools: estimated cost to move the price 0.5 %, in quote native units; display and scoring only. */
+  readonly depthTo50BpsEstimateNative?: bigint;
   readonly capacityEvidence: readonly MimirBetaCaptureEvidenceAccount[];
   readonly capacityHash: string;
   readonly pointOnly?: true;
@@ -973,6 +976,38 @@ function clmmDepth(args: {
   return assertU128(min(upQuote, downQuote));
 }
 
+/** Display only: the cost of a ±0.5 % quote-per-base move with the liquidity in force between crossed ticks; at least the floor, the floor when it cannot be computed, 0 when the floor is 0. */
+function clmmDepthEstimate(args: Parameters<typeof clmmDepth>[0] & { depth: bigint; tickToSqrt(tick: number): bigint }): bigint {
+  if (args.depth === 0n) return 0n;
+  const q128 = Q64 * Q64; const square = args.sqrtPrice * args.sqrtPrice;
+  // Unrounded path total: token A scaled by 2^128 downwards, token B scaled by 2^64 upwards.
+  const path = (direction: -1 | 1, target: bigint): bigint => {
+    let running = args.liquidity; let sqrt = args.sqrtPrice; let total = 0n;
+    const advance = (next: bigint): void => {
+      total += direction === -1 ? (running * (sqrt - next) * Q64 * q128) / (sqrt * next) : running * (next - sqrt);
+      sqrt = next;
+    };
+    let tick = direction === -1 ? firstDownTick(args.currentTick, args.spacing) : firstUpTick(args.currentTick, args.spacing);
+    // A ±0.5 % target is at most 51 ticks away, always inside the three loaded tick arrays.
+    for (; Math.abs(tick - args.currentTick) <= 51 && Math.abs(tick) <= CLMM_MAX_TICK; tick += direction * args.spacing) {
+      const net = args.liquidityNet(tick);
+      if (net === 0n) continue;
+      const next = args.tickToSqrt(tick);
+      if (direction === -1 ? next <= target : next >= target) break;
+      advance(next);
+      running += BigInt(direction) * net;
+    }
+    advance(target);
+    return total;
+  };
+  try {
+    const down = path(-1, args.token0IsBase ? (args.sqrtPrice * SQRT_DOWN_50_BPS_X64) / Q64 : (args.sqrtPrice * Q64) / SQRT_UP_50_BPS_X64);
+    const up = path(1, args.token0IsBase ? (args.sqrtPrice * SQRT_UP_50_BPS_X64) / Q64 : (args.sqrtPrice * Q64) / SQRT_DOWN_50_BPS_X64);
+    const estimate = args.token0IsBase ? min(up / Q64, (down * square) / (q128 * q128)) : min((up * Q64) / square, down / q128);
+    return estimate > args.depth ? estimate : args.depth;
+  } catch { return args.depth; }
+}
+
 export function validateSqrtTick(
   sqrtPrice: bigint, currentTick: number, tickToSqrt: (tick: number) => bigint = clmmSqrtPriceX64FromTickIndex,
 ): void {
@@ -1017,7 +1052,7 @@ export function mimirOrcaAdmissionOracle(oracle: MimirBetaCapturedAccount | null
 
 async function decodeOrca(
   program: Address, roles: ReadonlyMap<string, CapacityAccount>, pool: Address, data: Uint8Array, baseIsA: boolean, now: bigint,
-): Promise<{ authority: Address; config: Address; depth: bigint; rawQuotePerBaseX64: bigint | null }> {
+): Promise<{ authority: Address; config: Address; depth: bigint; depthEstimate: bigint; rawQuotePerBaseX64: bigint | null }> {
   if (roles.has(roleKey("orca-oracle"))) mimirOrcaAdmissionOracle(roles.get(roleKey("orca-oracle")), pool, program, now);
   const config = key(data, 8);
   if (isZeroBytes(addressBytes(config))) fail("invalid Orca config address", pool);
@@ -1055,13 +1090,15 @@ async function decodeOrca(
       ? dynamicOrcaLiquidityNet(array, start, spacing, tick)
       : legacyOrcaLiquidityNet(array, start, spacing, tick);
   };
-  const depth = clmmDepth({ currentTick, spacing, liquidity, sqrtPrice, token0IsBase: baseIsA, liquidityNet: readNet });
-  return { authority: pool, config, depth, rawQuotePerBaseX64: clmmRangeQuotePerBaseX64(sqrtPrice, baseIsA, depth) };
+  const window = { currentTick, spacing, liquidity, sqrtPrice, token0IsBase: baseIsA, liquidityNet: readNet };
+  const depth = clmmDepth(window);
+  const depthEstimate = clmmDepthEstimate({ ...window, depth, tickToSqrt: orcaSqrtPriceX64FromTickIndex });
+  return { authority: pool, config, depth, depthEstimate, rawQuotePerBaseX64: clmmRangeQuotePerBaseX64(sqrtPrice, baseIsA, depth) };
 }
 
 async function decodeRaydiumClmm(
   program: Address, roles: ReadonlyMap<string, CapacityAccount>, pool: Address, data: Uint8Array, baseIsA: boolean, now: bigint,
-): Promise<{ authority: Address; config: Address; depth: bigint; rawQuotePerBaseX64: bigint | null }> {
+): Promise<{ authority: Address; config: Address; depth: bigint; depthEstimate: bigint; rawQuotePerBaseX64: bigint | null }> {
    const config = key(data, 9);
   const configData = requireEnvelope(requiredAccount(roles, "family-config"), config, program, 117);
   requireDiscriminator(configData, AMM_CONFIG_DISCRIMINATOR, config);
@@ -1098,8 +1135,10 @@ async function decodeRaydiumClmm(
     if (i32(array, offset) !== tick) fail("Raydium CLMM stored tick mismatch", pool);
     return i128(array, offset + 4);
   };
-  const depth = clmmDepth({ currentTick, spacing, liquidity, sqrtPrice, token0IsBase: baseIsA, liquidityNet: readNet });
-  return { authority: pool, config, depth, rawQuotePerBaseX64: clmmRangeQuotePerBaseX64(sqrtPrice, baseIsA, depth) };
+  const window = { currentTick, spacing, liquidity, sqrtPrice, token0IsBase: baseIsA, liquidityNet: readNet };
+  const depth = clmmDepth(window);
+  const depthEstimate = clmmDepthEstimate({ ...window, depth, tickToSqrt: raydiumSqrtPriceX64FromTickIndex });
+  return { authority: pool, config, depth, depthEstimate, rawQuotePerBaseX64: clmmRangeQuotePerBaseX64(sqrtPrice, baseIsA, depth) };
 }
 
 async function decodeRaydiumCpmm(
@@ -1576,7 +1615,7 @@ export async function decodeMimirBetaCaptureCandidate(input: MimirBetaCaptureCan
     quoteDecimals = decodeMint(requiredAccount(roles, "quote-mint"), quoteMint);
   }
   let authority: Address; let familyConfig: Address | null = null; let observationState: Address | null = null;
-  let depth: bigint; let baseFees = 0n; let quoteFees = 0n; let tokenProgramId: Address = MIMIR_BETA_SPL_TOKEN_PROGRAM_ID;
+  let depth: bigint; let depthEstimate: bigint | undefined; let baseFees = 0n; let quoteFees = 0n; let tokenProgramId: Address = MIMIR_BETA_SPL_TOKEN_PROGRAM_ID;
   let adapterVersion: MimirBetaAdapterVersion = 0;
   let token2022Mint: Address | null = null;
   let token2022PolicyHash: string | null = null;
@@ -1621,7 +1660,7 @@ export async function decodeMimirBetaCaptureCandidate(input: MimirBetaCaptureCan
   switch (descriptor.family) {
     case "orca-whirlpool": {
       const decoded = await decodeOrca(descriptor.programId, roles, pool, data, baseIsA, input.context.observedUnixTimestamp); authority = decoded.authority; familyConfig = decoded.config;
-      depth = decoded.depth; rangeRawQuotePerBaseX64 = decoded.rawQuotePerBaseX64 ?? 0n;
+      depth = decoded.depth; depthEstimate = decoded.depthEstimate; rangeRawQuotePerBaseX64 = decoded.rawQuotePerBaseX64 ?? 0n;
       if (decoded.rawQuotePerBaseX64 === null) conditions |= MIMIR_COND.SCALE_UNREPRESENTABLE;
       if (mimirOrcaV1Creation()) await classifyT22Pair();
       break;
@@ -1629,7 +1668,7 @@ export async function decodeMimirBetaCaptureCandidate(input: MimirBetaCaptureCan
     case "raydium-clmm": {
       if (data[baseIsA ? 233 : 234] !== baseDecimals || data[baseIsA ? 234 : 233] !== quoteDecimals) fail("CLMM mint decimals mismatch", pool);
       const decoded = await decodeRaydiumClmm(descriptor.programId, roles, pool, data, baseIsA, input.context.observedUnixTimestamp); authority = decoded.authority; familyConfig = decoded.config;
-      depth = decoded.depth; rangeRawQuotePerBaseX64 = decoded.rawQuotePerBaseX64 ?? 0n;
+      depth = decoded.depth; depthEstimate = decoded.depthEstimate; rangeRawQuotePerBaseX64 = decoded.rawQuotePerBaseX64 ?? 0n;
       if (decoded.rawQuotePerBaseX64 === null) conditions |= MIMIR_COND.SCALE_UNREPRESENTABLE;
       await classifyT22Pair();
       break;
@@ -1729,7 +1768,7 @@ export async function decodeMimirBetaCaptureCandidate(input: MimirBetaCaptureCan
     baseMint, quoteMint, direction: actualPlan.direction, baseVault, quoteVault,
     adapterVersion, token2022Mint, token2022PolicyHash,
     tokenProgramId, vaultAuthority: authority, familyConfig, observationState,
-    minLiquidityNative, minDepthTo50BpsNative: depth,
+    minLiquidityNative, minDepthTo50BpsNative: depth, ...(depthEstimate === undefined ? {} : { depthTo50BpsEstimateNative: depthEstimate }),
     capacityEvidence: Object.freeze(evidence.map((row) => Object.freeze({ ...row }))), capacityHash,
     ...(pointOnly ? { pointOnly: true as const } : {}), ...(boost ?? {}),
     ...(conditions === 0 ? {} : { conditions, powersMask }),
@@ -1789,10 +1828,10 @@ export async function revalidateMimirBetaCaptureCandidate(args: Readonly<{
   input: MimirBetaCaptureCandidateInput;
 }>): Promise<MimirBetaCaptureCandidate> {
   const expected = cloneCallerOwned(args.expected);
-  const expectedCanonical = canonicalJson(expected as never);
+  const expectedCanonical = canonicalJson(withoutDepthEstimate(expected) as never);
   const expectedPool = expected.pool;
   const actual = await decodeMimirBetaCaptureCandidate(args.input);
-  if (canonicalJson(actual as never) !== expectedCanonical) {
+  if (canonicalJson(withoutDepthEstimate(actual) as never) !== expectedCanonical) {
     betaError("POOL_STALE", "capacity closure changed", expectedPool);
   }
   return actual;
@@ -1818,6 +1857,11 @@ function freshDeepFrozen<T>(value: T): T {
   };
   freeze(copy);
   return copy;
+}
+
+function cohortWithoutDepthEstimate(cohort: MimirBetaCaptureCohort): object {
+  return { ...cohort, pools: cohort.pools.map(withoutDepthEstimate),
+    pairs: cohort.pairs?.map((pair) => ({ ...pair, pools: pair?.pools?.map((pool) => pool && withoutDepthEstimate(pool)) })) };
 }
 
 function requireCanonicalEqual(actual: unknown, expected: unknown, message: string): void {
@@ -1882,7 +1926,7 @@ export async function revalidateMimirBetaCapture(
     expectedCandidates.set(pool, candidate);
   }
   const expectedReselection = selectMimirBetaCaptureCohort([...preGma.cohort.pools]);
-  requireCanonicalEqual(expectedReselection, preGma.cohort, "expected cohort is not self-consistent");
+  requireCanonicalEqual(cohortWithoutDepthEstimate(expectedReselection), cohortWithoutDepthEstimate(preGma.cohort), "expected cohort is not self-consistent");
   if (preGma.selectedPools.length !== expectedCandidates.size) {
     betaError("CAPTURE_PLAN_MISMATCH", "selected-pool plan set size differs from cohort");
   }

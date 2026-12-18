@@ -1,5 +1,6 @@
 import { MIMIR_CURRENT_POINT_RECOMMENDED_POSITION_USDC6, mimirCurrentPointAdmitted, mimirCurrentPointCaps, mimirCurrentPointFloorBudget,
   type MimirCurrentPointCaps } from "../internal/currentPointCore.js";
+import { withoutDepthEstimate } from "../internal/depthEstimate.js";
 import type { Address } from "@solana/kit";
 import { conservativeMintOracleSourceConfigFloor } from "../math.js";
 import { addressBytes, bytesAddress, canonicalJson, domainHash, fromBase64, isZeroBytes } from "./bytes.js";
@@ -105,6 +106,8 @@ export interface MimirBetaEligiblePool {
   readonly token2022PolicyHash: string | null;
   readonly minLiquidityNative: bigint;
   readonly minDepthTo50BpsNative: bigint;
+  /** CLMM pools: estimated cost to move the price 0.5 %, in quote native units; display and scoring only. */
+  readonly depthTo50BpsEstimateNative?: bigint;
   readonly observedSlot: bigint;
   readonly validThroughSlot: bigint;
   readonly evidenceHash: string;
@@ -744,6 +747,7 @@ function decodeEligiblePools(parsed: unknown): Readonly<{ pools: readonly MimirB
     pool.adapterVersion = decodeUintNumber(pool.adapterVersion, "selected pool adapterVersion");
     pool.token2022Mint = pool.token2022Mint === null ? null : canonicalAddress(pool.token2022Mint, "selected pool Token-2022 mint");
     for (const key of ["minDepthTo50BpsNative", "minLiquidityNative", "observedSlot", "validThroughSlot",
+      ...("depthTo50BpsEstimateNative" in pool ? ["depthTo50BpsEstimateNative"] : []),
       ...("boostVaultLamports" in pool ? ["boostVaultLamports", "maxBoostDriftBps"] : [])]) pool[key] = decodeUintBigint(pool[key], `selected pool ${key}`);
     if ("pumpSwapBaseIsA" in pool && typeof pool.pumpSwapBaseIsA !== "boolean") betaError("INVALID_ARGUMENT", "selected pool pumpSwapBaseIsA must be boolean");
     exactKeys(pool.readPlan, PLAN_KEYS, "selected read plan");
@@ -804,6 +808,7 @@ const ELIGIBLE_KEYS = ["adapterVersion", "baseMint", "baseVault", "canonicalMint
   "pool", "programId", "quoteMint", "quoteVault", "readPlan", "token2022Mint", "token2022PolicyHash", "validThroughSlot"] as const;
 const eligibleKeys = (pool: unknown): readonly string[] => [...ELIGIBLE_KEYS,
   ...(pool && typeof pool === "object" && "pointOnly" in pool ? ["pointOnly"] : []),
+  ...(pool && typeof pool === "object" && "depthTo50BpsEstimateNative" in pool ? ["depthTo50BpsEstimateNative"] : []),
   ...(pool && typeof pool === "object" && "boostVaultLamports" in pool ? ["boostVaultLamports", "maxBoostDriftBps", "pumpSwapBaseIsA"] : [])];
 const PLAN_KEYS = ["allAddresses", "auxiliary", "baseMint", "baseVault", "canonicalMint0", "canonicalMint1", "canonicalPairKey", "context",
   "descriptorHash", "descriptorId", "direction", "family", "planHash", "pool", "primaryDataSha256", "program", "quoteMint", "quoteVault", "schema"] as const;
@@ -817,7 +822,7 @@ function snapshotRevalidationArgs(input: MimirBetaPoolRevalidationArgs | string)
 }> {
   if (typeof input === "string") {
     const parsed = parseSerialized(input, "pool revalidation arguments", 65_536, {
-      maxDepth: 6, maxObjects: 152, maxProperties: 527, maxArrayLength: 10, maxArrayItems: 170,
+      maxDepth: 6, maxObjects: 152, maxProperties: 532, maxArrayLength: 10, maxArrayItems: 170,
       maxByteLength: 0, maxTotalBytes: 0, maxTotalStringChars: 60_000,
     });
     const decoded = decodeEligiblePools(parsed);
@@ -833,7 +838,7 @@ function snapshotRevalidationArgs(input: MimirBetaPoolRevalidationArgs | string)
     betaError("POOL_COUNT_OUT_OF_RANGE", "selected pools must total 1..5");
   }
   const args = strictSnapshot(input, "pool revalidation arguments", {
-    maxDepth: 6, maxObjects: 152, maxProperties: 527, maxArrayLength: 10, maxArrayItems: 170,
+    maxDepth: 6, maxObjects: 152, maxProperties: 532, maxArrayLength: 10, maxArrayItems: 170,
     maxByteLength: 0, maxTotalBytes: 0,
   });
   return validateRevalidationSnapshot(args);
@@ -866,7 +871,9 @@ function validateRevalidationSnapshot(args: Readonly<{ pools: readonly MimirBeta
           : pool.token2022PolicyHash !== null) ||
         typeof pool.canonicalPairKey !== "string" || !/^[0-9a-f]{64}$/.test(pool.descriptorHash) || typeof pool.descriptorId !== "string" ||
         !/^[0-9a-f]{64}$/.test(pool.evidenceHash) || typeof pool.minLiquidityNative !== "bigint" || pool.minLiquidityNative < 0n ||
-        typeof pool.minDepthTo50BpsNative !== "bigint" || pool.minDepthTo50BpsNative < 0n || typeof pool.observedSlot !== "bigint" ||
+        typeof pool.minDepthTo50BpsNative !== "bigint" || pool.minDepthTo50BpsNative < 0n ||
+        ("depthTo50BpsEstimateNative" in pool && (typeof pool.depthTo50BpsEstimateNative !== "bigint" || pool.depthTo50BpsEstimateNative < 0n)) ||
+        typeof pool.observedSlot !== "bigint" ||
         pool.observedSlot < 0n || typeof pool.validThroughSlot !== "bigint" || pool.validThroughSlot < pool.observedSlot) {
       betaError("INVALID_ARGUMENT", "selected pool fields invalid");
     }
@@ -1284,6 +1291,7 @@ export function createInjectedPoolDiscovery(config: CreateInjectedPoolDiscoveryC
           minLiquidityNative: candidate.minLiquidityNative, minDepthTo50BpsNative: candidate.minDepthTo50BpsNative,
           observedSlot: resolved.contextSlot, validThroughSlot, creation,
           evidenceHash: await evidenceHash({ cluster, candidate, creation, observedSlot: resolved.contextSlot, validThroughSlot }),
+          ...(candidate.depthTo50BpsEstimateNative === undefined ? {} : { depthTo50BpsEstimateNative: candidate.depthTo50BpsEstimateNative }),
           ...(candidate.pointOnly ? { pointOnly: true as const } : {}),
           ...(candidate.boostVaultLamports !== undefined
             ? { boostVaultLamports: candidate.boostVaultLamports, maxBoostDriftBps: candidate.maxBoostDriftBps!, pumpSwapBaseIsA: candidate.pumpSwapBaseIsA! } : {}),
@@ -1298,7 +1306,8 @@ export function createInjectedPoolDiscovery(config: CreateInjectedPoolDiscoveryC
       const recommendedPools = eligiblePools.slice(0, snapshot.maxPools);
       const result = { baseMint: snapshot.baseMint, quoteMint: snapshot.quoteMint, query: snapshot.query, observedSlot: resolved.contextSlot,
         pools, recommendedPools, maxPools: snapshot.maxPools };
-      return { ...result, searchHash: await domainHash("MIMIR_BETA_POOL_SEARCH_V1\0", canonicalJson(result as never)) };
+      return { ...result, searchHash: await domainHash("MIMIR_BETA_POOL_SEARCH_V1\0",
+        canonicalJson({ ...result, pools: pools.map(withoutDepthEstimate), recommendedPools: recommendedPools.map(withoutDepthEstimate) } as never)) };
     },
     async revalidateSelectedPools(args) {
       const snapshot = snapshotRevalidationArgs(args);
@@ -1356,6 +1365,7 @@ export function createInjectedPoolDiscovery(config: CreateInjectedPoolDiscoveryC
           minLiquidityNative: candidate.minLiquidityNative, minDepthTo50BpsNative: candidate.minDepthTo50BpsNative,
           observedSlot: resolved.contextSlot, validThroughSlot, creation,
           evidenceHash: await evidenceHash({ cluster, candidate, creation, observedSlot: resolved.contextSlot, validThroughSlot }),
+          ...(candidate.depthTo50BpsEstimateNative === undefined ? {} : { depthTo50BpsEstimateNative: candidate.depthTo50BpsEstimateNative }),
           ...(candidate.pointOnly ? { pointOnly: true as const } : {}),
           ...(candidate.boostVaultLamports !== undefined
             ? { boostVaultLamports: candidate.boostVaultLamports, maxBoostDriftBps: candidate.maxBoostDriftBps!, pumpSwapBaseIsA: candidate.pumpSwapBaseIsA! } : {}),
@@ -1384,7 +1394,11 @@ export function createInjectedPoolDiscovery(config: CreateInjectedPoolDiscoveryC
         if (candidate.conditions) eligiblePoolConditions.set(fresh, candidate.conditions);
         freshPools.push(Object.freeze(fresh));
       }
-      return { slot: resolved.contextSlot, pools: snapshot.pools, freshPools: Object.freeze(freshPools) };
+      const pools = Object.freeze(snapshot.pools.map((pool, index): MimirBetaEligiblePool => {
+        const { depthTo50BpsEstimateNative } = freshPools[index]!;
+        return Object.freeze({ ...withoutDepthEstimate(pool), ...(depthTo50BpsEstimateNative === undefined ? {} : { depthTo50BpsEstimateNative }) });
+      }));
+      return { slot: resolved.contextSlot, pools, freshPools: Object.freeze(freshPools) };
     },
   };
 }

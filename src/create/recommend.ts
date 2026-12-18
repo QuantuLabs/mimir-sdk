@@ -27,9 +27,10 @@ export function recipeMode(recipe: RowRecipe | "spot" | "dual-native-point" | un
 /** Search depth to 50 bps in USDC; SOL-quoted depth goes through Mimir's own SOL/USDC price. */
 export function depthUsdc(pool: MimirBetaEligiblePool, usdcMint: string, solUsdcX64?: bigint): number | null {
   if (typeof pool.minDepthTo50BpsNative !== "bigint") return null;
-  const native = Number(pool.minDepthTo50BpsNative);
-  if (pool.quoteMint === usdcMint) return native / 1e6;
-  return pool.quoteMint === SOL_QUOTE_MINT && solUsdcX64 ? native / 1e9 * Number(solUsdcX64) / Q64 : null;
+  const estimate = pool.depthTo50BpsEstimateNative;
+  const native = Number(typeof estimate === "bigint" && estimate >= 0n ? estimate : pool.minDepthTo50BpsNative);
+  const usdc = pool.quoteMint === usdcMint ? native / 1e6 : pool.quoteMint === SOL_QUOTE_MINT && solUsdcX64 ? native / 1e9 * Number(solUsdcX64) / Q64 : null;
+  return Number.isFinite(usdc) ? usdc : null;
 }
 
 /** Program-fixed pool confidence: CPMM family 1, Orca/CLMM/DAMM 5; DLMM (bin step) is not on the search result. */

@@ -2344,6 +2344,26 @@ assert.ok(fivePoolCost.fundingCosts!.accountRentLamports >= 2_696n * 100n, "five
 assert.ok(fivePoolCostCapture.feeMessages.length > 1, "remaining five-pool packets are quoted independently");
 assert.equal(fivePoolCost.fundingCosts?.networkFeeLamports,
   fivePoolCostFees.slice(0, fivePoolCostCapture.feeMessages.length).reduce((sum, fee) => sum + fee + MIMIR_BETA_TRANSACTION_V1_MIN_PRIORITY_FEE_LAMPORTS, 0n));
+for (const preserveDraftPoolEvidence of [false, true]) {
+  const drafts = await Promise.all([undefined, 5n, 10n ** 77n].map((estimate) => creationFixture(1, [governanceAuthority], "classic", addr(9), {
+    preserveDraftPoolEvidence, pools: renewalPools.slice(0, 2).map((pool) => ({ ...pool, ...(estimate === undefined ? {} : { depthTo50BpsEstimateNative: estimate }) })),
+  })));
+  for (const other of drafts.slice(1)) {
+    assert.equal(other.canonicalDraftJson, drafts[0]!.canonicalDraftJson);
+    assert.equal(other.draftHash, drafts[0]!.draftHash);
+    assert.deepEqual(other.next!.review.instructions, drafts[0]!.next!.review.instructions);
+  }
+}
+{
+  const refusals = await Promise.all([undefined, 5n, 10n ** 77n].map((estimate) => creationFixture(1, [creator], "composite", addr(9), {
+    componentCount: 2, allowCollateralFunding: true, collateralAccountMissing: true,
+    compositeCreateClassicPool: { ...liveCapacityPool, ...(estimate === undefined ? {} : { depthTo50BpsEstimateNative: estimate }) },
+  }).catch((error: unknown) => error)));
+  for (const refused of refusals) {
+    assert.ok(refused instanceof MimirBetaCollateralRequiredError, String(refused));
+    assert.equal(refused.draftHash, (refusals[0] as MimirBetaCollateralRequiredError).draftHash);
+  }
+}
 for (let count = 1; count <= 5; count += 1) {
   const calls = { count: 0 };
   const pools = renewalPools.slice(0, count);

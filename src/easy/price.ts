@@ -215,7 +215,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
  * One read-only JSON-RPC call; transport and RPC errors become a `MimirError` "RPC". HTTP 429/503 is retried twice, never before
- * Retry-After (seconds or HTTP-date) or else after 1 s then 2 s, within 20 s in total; a longer requested wait fails at once. A node behind the read's
+ * Retry-After (seconds or HTTP-date) or else after 1 s then 2 s, within 65 s in total; a longer requested wait fails at once. A node behind the read's
  * `minContextSlot` (-32016) is asked again, up to 30 times. Internal to the easy API.
  */
 export async function rpcCall<T>(rpc: string, method: string, params: unknown[]): Promise<T> {
